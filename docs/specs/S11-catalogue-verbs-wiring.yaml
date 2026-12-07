@@ -1,10 +1,10 @@
 id: S11
 title: "Catalogue verbs contract"
 summary: "What the catalogue verbs print and what they refuse."
-state: implemented
+state: verified
 requirements: ["R9"]
 needs: ["S10"]
 paths: ["src/julian/cli.py"]
 blocked: false
 body: |
-  The verbs use the library rather than re-deriving it, refuse a product workspace, and never write outside the repository they are asked about.
+  The verbs use the library rather than re-deriving it, refuse a product workspace, and never write outside the repository they are asked about. `catalog --for NAME` answers for a repository by id, slug or alias; an unknown name is CATALOG.UNKNOWN and exits 2, and a match through an alias says so on stderr rather than passing the old name off as current.

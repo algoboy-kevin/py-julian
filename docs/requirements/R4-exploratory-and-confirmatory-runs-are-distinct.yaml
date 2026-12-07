@@ -4,7 +4,7 @@ statement: "A run is either exploratory, which is recorded but cannot attest any
 rationale: "Gating exploration behind a frozen claim drives workers off the tool; treating every run as evidence publishes numbers that were never pre-registered."
 priority: must
 phase: mvp
-state: in_progress
+state: done
 features: ["F6"]
 needs: []
 blocked: false
@@ -12,11 +12,11 @@ criteria:
   - id: R4.1
     text: "Given an exploratory run, when a Finding cites it, then attestation fails and the message says the run is exploratory."
     state: passed
-    evidence: '"assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]" -- tests/test_validate.py:194'
+    evidence: '"assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]" -- tests/test_validate.py:187'
     evidence_level: unit
   - id: R4.2
     text: "Given a confirmatory run, when its inputs differ from the pinned fingerprints, then it cannot be verified."
-    state: not_run
-    evidence: ""
+    state: passed
+    evidence: '"assert _subjects(diagnostics, "PIN.MISMATCH") == ["tape_1s"]" -- tests/test_validate.py:204'
     evidence_level: unit
 body: ''

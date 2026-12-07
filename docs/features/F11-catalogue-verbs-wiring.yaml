@@ -1,7 +1,7 @@
 id: F11
 title: "Wiring the catalogue verbs: catalog, adopt, alias"
 layer: "catalogue"
-state: in_progress
+state: shipped
 needs: ["F10"]
 optional_needs: []
 specs: ["S11"]
@@ -13,7 +13,9 @@ body: |
   `cli.py`. `catalog` derives, prints and reports a clash with both sides named;
   `adopt --scan` records into the user seed, invents no ids and refuses a
   product workspace; `alias` writes through the manifest seam and keeps the
-  seed's comments. In progress because PRD 9 also promises that a renamed
-  repository's old citations resolve, and nothing reads the alias yet.
+  seed's comments, and `catalog --for` resolves an id, a slug or a recorded
+  alias to one row, so a citation that names a repository's former name still
+  lands — current identity wins over it, and a rename may not shadow a live
+  slug.
   Built by card t_ee566be8.
   Built by card t_ee566be8.

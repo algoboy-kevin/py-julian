@@ -4,7 +4,7 @@ statement: "A Finding is a structured result that names exactly one run and the 
 rationale: "A number without a run is prose; a number with several candidate runs is unverifiable."
 priority: must
 phase: mvp
-state: in_progress
+state: done
 features: ["F6"]
 needs: []
 blocked: false
@@ -16,7 +16,7 @@ criteria:
     evidence_level: unit
   - id: R5.2
     text: "Given a Finding whose run is invalidated, when a Verdict cites it, then the Verdict cannot be accepted."
-    state: not_run
-    evidence: ""
+    state: passed
+    evidence: '"assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]" -- tests/test_validate.py:223'
     evidence_level: unit
 body: ''
