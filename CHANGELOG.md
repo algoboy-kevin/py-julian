@@ -25,6 +25,9 @@ schema version is separate and is named in every entry that touches it.
   external engine — never a mutable ref.
 - `notes/use-cases.md`: 60 "what happens if…" cases mapped to verbs, with the gaps they close and the
   two limits no verifier can cross.
+- **Tech-lead plan** (`notes/techlead-plan-antigravity-neon.md`): 7 epics, 15 tasks, 9 waves, a
+  conformance fixture and a module DAG. Board `py-julian` now carries one triage card per task with
+  the dependency graph linked.
 - Five questions remain open in DOC1 §16.
 
 Nothing in this section is implemented.
