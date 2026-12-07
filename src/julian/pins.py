@@ -74,7 +74,7 @@ REMOTE_TIMEOUT = 30.0
 
 #: What ``fidelity`` records when the caller states none: an honest placeholder,
 #: because the schema requires a non-empty fidelity and silence would be a lie.
-FIDELITY_UNRECORDED = "not recorded"
+FIDELITY_UNRECORDED = ""  # empty means "not recorded"; doctor reports it
 
 
 # --- manifest access -------------------------------------------------------
