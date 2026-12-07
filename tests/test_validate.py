@@ -1,0 +1,418 @@
+"""Tests for the pure validation engine (PRD §6.4, §6.3, §7).
+
+Every rule is proved by constructing :class:`julian.validate.Facts` directly and
+mutating exactly one fact; the fixture-backed tests use a copy of
+``tests/fixtures/conformance_repo`` under ``tmp_path`` when they need a second
+directory. Nothing here touches the network.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+import shutil
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from julian import validate
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "conformance_repo"
+RUN_IDS = ("R_CONF_1", "R_EXP_1", "R_VER_1")
+DEPENDENCY = "github:owner/res-004-mev@r3"
+
+
+# --- fact builders ---------------------------------------------------------
+
+
+def _manifest() -> dict:
+    return tomllib.loads((FIXTURE / "RESEARCH.toml").read_text(encoding="utf-8"))
+
+
+def _runs() -> dict:
+    return {
+        run_id: tomllib.loads(
+            (FIXTURE / "runs" / run_id / "manifest.toml").read_text(encoding="utf-8")
+        )
+        for run_id in RUN_IDS
+    }
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _pin_checks() -> dict[str, str]:
+    return {entry["name"]: validate.PIN_MATCH for entry in _manifest()["data"]}
+
+
+def _dependency_checks() -> dict[str, str]:
+    return {DEPENDENCY: validate.PIN_MATCH}
+
+
+def _manifest_digests() -> dict[str, str]:
+    return {
+        run_id: _digest(FIXTURE / "runs" / run_id / "manifest.toml")
+        for run_id in RUN_IDS
+    }
+
+
+def _files() -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            path.relative_to(FIXTURE).as_posix()
+            for path in FIXTURE.rglob("*")
+            if path.is_file()
+        )
+    )
+
+
+def _facts(**overrides) -> validate.Facts:
+    """Return fixture-derived facts; each call gets its own deep copies."""
+    manifest = _manifest()
+    defaults = {
+        "manifest": manifest,
+        "runs": _runs(),
+        "probe_states": {probe["id"]: probe["state"] for probe in manifest["probe"]},
+        "pin_checks": _pin_checks(),
+        "dependency_checks": _dependency_checks(),
+        "protocols": {
+            "C1": json.loads(
+                (FIXTURE / "notes" / "protocol-c1-rev2.json").read_text(encoding="utf-8")
+            )
+        },
+        "readme": (FIXTURE / "README.md").read_text(encoding="utf-8"),
+        "handover": copy.deepcopy(manifest.get("handover")),
+        "manifest_digests": _manifest_digests(),
+        "output_durability": {},
+        "files": _files(),
+        "now": None,
+    }
+    defaults.update(overrides)
+    return validate.Facts(**defaults)
+
+
+def _entry(manifest: dict, kind: str, ident: str, key: str = "id") -> dict:
+    for entry in manifest[kind]:
+        if entry.get(key) == ident:
+            return entry
+    raise AssertionError(f"no {kind} entry {ident!r}")
+
+
+def _codes(diagnostics) -> list[str]:
+    return [diagnostic.code for diagnostic in diagnostics]
+
+
+def _errors(diagnostics) -> list:
+    return [diagnostic for diagnostic in diagnostics if diagnostic.is_error]
+
+
+def _subjects(diagnostics, code: str) -> list[str]:
+    return sorted(
+        diagnostic.subject for diagnostic in diagnostics if diagnostic.code == code
+    )
+
+
+def _has(diagnostics, code: str, subject: str) -> bool:
+    return any(
+        diagnostic.code == code and diagnostic.subject == subject
+        for diagnostic in diagnostics
+    )
+
+
+# --- (a) the untouched fixture is clean ------------------------------------
+
+
+def test_fixture_evaluate_has_no_errors() -> None:
+    diagnostics = validate.evaluate(_facts())
+    assert _errors(diagnostics) == []
+    assert diagnostics == []
+
+
+def test_fixture_check_has_no_errors() -> None:
+    diagnostics = validate.check(FIXTURE)
+    assert _errors(diagnostics) == []
+    assert diagnostics == []
+
+
+def test_load_facts_reports_no_problems_on_the_fixture() -> None:
+    facts, problems = validate.load_facts(FIXTURE)
+    assert problems == []
+    assert facts is not None
+    assert facts.pin_checks == _pin_checks()
+    assert facts.dependency_checks == _dependency_checks()
+    assert facts.manifest_digests == _manifest_digests()
+
+
+# --- (b) one test per rule -------------------------------------------------
+
+
+def test_pin_mismatch_is_an_error_naming_the_pin() -> None:
+    facts = _facts(pin_checks={**_pin_checks(), "tape_raw": validate.PIN_MISMATCH})
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _subjects(diagnostics, "PIN.MISMATCH") == ["tape_raw"]
+    assert "re-hash" in next(
+        diagnostic.hint for diagnostic in diagnostics if diagnostic.code == "PIN.MISMATCH"
+    )
+
+
+def test_dependency_mismatch_is_a_pin_mismatch_naming_the_dependency() -> None:
+    facts = _facts(
+        dependency_checks={DEPENDENCY: validate.PIN_MISMATCH}
+    )
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _has(diagnostics, "PIN.MISMATCH", DEPENDENCY)
+
+
+def test_missing_pin_member_is_an_error() -> None:
+    facts = _facts(pin_checks={**_pin_checks(), "tape_1s": validate.PIN_MISSING})
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _subjects(diagnostics, "PIN.MISSING") == ["tape_1s"]
+
+
+def test_remote_pin_that_was_never_verified_is_an_error() -> None:
+    manifest = _manifest()
+    _entry(manifest, "data", "tape_1s", key="name")["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "PIN.REMOTE_UNVERIFIABLE") == ["tape_1s"]
+
+
+def test_finding_over_a_failed_run_is_an_orphan() -> None:
+    runs = _runs()
+    runs["R_CONF_1"]["state"] = "failed"
+    diagnostics = _errors(validate.evaluate(_facts(runs=runs)))
+    assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]
+
+
+def test_finding_over_an_exploratory_run_cannot_be_attested() -> None:
+    runs = _runs()
+    runs["R_CONF_1"]["class"] = "exploratory"
+    diagnostics = _errors(validate.evaluate(_facts(runs=runs)))
+    assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]
+
+
+def test_verification_run_from_a_dirty_tree_is_an_error() -> None:
+    runs = _runs()
+    runs["R_VER_1"]["tree"] = "dirty"
+    diagnostics = _errors(validate.evaluate(_facts(runs=runs)))
+    assert _subjects(diagnostics, "RUN.DIRTY_TREE") == ["R_VER_1"]
+
+
+def test_confirmatory_run_against_an_unfrozen_claim_is_an_error() -> None:
+    manifest = _manifest()
+    _entry(manifest, "claim", "C1")["state"] = "draft"
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "CLAIM.UNFROZEN") == ["C1"]
+
+
+def test_claim_body_edited_after_the_anchor_is_protocol_drift() -> None:
+    facts = _facts(protocols={"C1": {"splits": "different from the frozen protocol"}})
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == ["C1"]
+
+
+def test_refuted_probe_blocks_the_runs_that_consumed_its_pin() -> None:
+    facts = _facts(probe_states={"P1": "declared", "P2": "refuted"})
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _subjects(diagnostics, "PROBE.BLOCKING") == ["R_CONF_1", "R_VER_1"]
+
+
+def test_verdict_above_its_weakest_finding_is_an_error() -> None:
+    manifest = _manifest()
+    _entry(manifest, "verdict", "V1")["tier"] = "direct"
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "VERDICT.TIER") == ["V1"]
+
+
+def test_verdict_over_an_unresolved_ablation_ceiling_is_an_error() -> None:
+    manifest = _manifest()
+    _entry(manifest, "finding", "F1")["tier"] = "direct"
+    _entry(manifest, "finding", "F1")["ablations"] = [
+        {"name": "no fee model", "ceiling": "proxy", "resolved": False}
+    ]
+    _entry(manifest, "verdict", "V1")["tier"] = "direct"
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "VERDICT.TIER") == ["V1"]
+
+
+def test_verdict_citing_no_finding_may_only_be_inconclusive() -> None:
+    manifest = _manifest()
+    _entry(manifest, "verdict", "V1")["findings"] = []
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "VERDICT.NO_FINDING") == ["V1"]
+
+
+def test_release_over_an_unverified_pin_is_an_error() -> None:
+    manifest = _manifest()
+    _entry(manifest, "data", "tape_1s", key="name")["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_release_over_a_local_only_output_is_an_error() -> None:
+    manifest = _manifest()
+    digest = _entry(manifest, "finding", "F1")["outputs"]["summary"]
+    facts = _facts(manifest=manifest, output_durability={digest: False})
+    diagnostics = _errors(validate.evaluate(facts))
+    assert _subjects(diagnostics, "RELEASE.LOCAL_ONLY_OUTPUT") == ["REL1"]
+
+
+def test_release_over_an_edited_run_manifest_is_drift() -> None:
+    digests = _manifest_digests()
+    digests["R_CONF_1"] = "0" * 64
+    diagnostics = _errors(validate.evaluate(_facts(manifest_digests=digests)))
+    assert _subjects(diagnostics, "RELEASE.MANIFEST_DRIFT") == ["REL1"]
+
+
+def test_open_high_review_blocks_the_promotion_it_inspects() -> None:
+    manifest = _manifest()
+    review = _entry(manifest, "review", "RV1")
+    review["state"] = "open"
+    review["severity"] = "high"
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "REVIEW.BLOCKING") == ["F1"]
+
+
+# --- (c) cascades ----------------------------------------------------------
+
+
+def test_refuted_probe_cascades_in_chain_order() -> None:
+    manifest = _manifest()
+    _entry(manifest, "probe", "P2")["subject"] = "pin:tape_raw"
+    diagnostics = validate.evaluate(_facts(manifest=manifest))
+    chain = [
+        (diagnostic.code, diagnostic.subject)
+        for diagnostic in diagnostics
+        if diagnostic.code.startswith("CASCADE.PROBE")
+    ]
+    assert chain == [
+        ("CASCADE.PROBE_RUN", "R_CONF_1"),
+        ("CASCADE.PROBE_FINDING", "F1"),
+        ("CASCADE.PROBE_VERDICT", "V1"),
+        ("CASCADE.PROBE_RELEASE", "REL1"),
+    ]
+    assert all(
+        diagnostic.severity == "warn"
+        for diagnostic in diagnostics
+        if diagnostic.code.startswith("CASCADE.")
+    )
+
+
+def test_pin_diamond_reports_each_descendant_once() -> None:
+    manifest = _manifest()
+    manifest["data"].append(
+        {"name": "pin_root", "invalidated": True, "parents": []}
+    )
+    manifest["data"].append({"name": "pin_a", "parents": ["pin_root"]})
+    manifest["data"].append({"name": "pin_b", "parents": ["pin_root"]})
+    manifest["data"].append({"name": "pin_d", "parents": ["pin_a", "pin_b"]})
+    diagnostics = validate.evaluate(_facts(manifest=manifest))
+    assert _subjects(diagnostics, "CASCADE.PIN_DESCENDANT") == [
+        "pin_a",
+        "pin_b",
+        "pin_d",
+    ]
+
+
+# --- (d) deterministic ordering -------------------------------------------
+
+
+def test_evaluate_is_deterministic_and_errors_come_first() -> None:
+    manifest = _manifest()
+    _entry(manifest, "probe", "P2")["subject"] = "pin:tape_raw"
+    facts = _facts(manifest=manifest, probe_states={"P1": "declared", "P2": "refuted"})
+    first = validate.evaluate(facts)
+    second = validate.evaluate(facts)
+    assert first == second
+    severities = [diagnostic.severity for diagnostic in first]
+    assert "warn" in severities and "error" in severities
+    assert severities.index("warn") > max(
+        index for index, severity in enumerate(severities) if severity == "error"
+    )
+    assert first == sorted(
+        first,
+        key=lambda diagnostic: (
+            0 if diagnostic.is_error else 1,
+            validate.CASCADE_ORDER.index(diagnostic.code)
+            if diagnostic.code in validate.CASCADE_ORDER
+            else 0,
+            diagnostic.code,
+            diagnostic.subject,
+            diagnostic.hint,
+        ),
+    )
+
+
+# --- (e) purity -----------------------------------------------------------
+
+
+def test_evaluate_never_touches_the_filesystem(monkeypatch) -> None:
+    facts, problems = validate.load_facts(FIXTURE)
+    assert problems == [] and facts is not None
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("evaluate touched the filesystem")
+
+    monkeypatch.setattr("builtins.open", forbidden)
+    monkeypatch.setattr(io, "open", forbidden)
+    assert validate.evaluate(facts) == []
+
+
+# --- (f) gate -------------------------------------------------------------
+
+
+def test_gate_release_blocks_an_unverified_pin_but_freeze_does_not() -> None:
+    manifest = _manifest()
+    _entry(manifest, "data", "tape_1s", key="name")["verified"] = False
+    facts = _facts(manifest=manifest)
+    release = validate.gate(facts, "release")
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(release)
+    assert all(diagnostic.is_error for diagnostic in release)
+    freeze = validate.gate(facts, "freeze")
+    assert "RELEASE.UNVERIFIED_PIN" not in _codes(freeze)
+
+
+def test_gate_rejects_an_unknown_transition() -> None:
+    with pytest.raises(ValueError):
+        validate.gate(_facts(), "publish")
+
+
+# --- (g) doctor -----------------------------------------------------------
+
+
+def test_doctor_reports_the_boundary_and_a_duplicate_readme_as_warnings(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "notes.md").write_text("# not julian's namespace\n", encoding="utf-8")
+    (repo / "notes" / "README.md").write_text("# second front page\n", encoding="utf-8")
+
+    facts, problems = validate.load_facts(repo)
+    assert problems == [] and facts is not None
+    diagnostics = validate.doctor(facts)
+    boundary = [d for d in diagnostics if d.code == "DOCTOR.BOUNDARY"]
+    duplicate = [d for d in diagnostics if d.code == "README.DUPLICATE"]
+    assert [d.subject for d in boundary] == ["docs/"]
+    assert [d.subject for d in duplicate] == ["notes/README.md"]
+    assert all(not diagnostic.is_error for diagnostic in diagnostics)
+    assert _errors(validate.check(repo)) == []
+
+
+def test_doctor_warns_on_stale_runs_template_drift_and_single_copy_pins(
+    tmp_path: Path,
+) -> None:
+    manifest = _manifest()
+    manifest["template"] = "res-v2"
+    facts = _facts(manifest=manifest, files=_files() + (".gitignore", "stray.csv"))
+    diagnostics = validate.doctor(facts)
+    assert all(not diagnostic.is_error for diagnostic in diagnostics)
+    assert _subjects(diagnostics, "DOCTOR.TEMPLATE") == ["res-v2"]
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["stray.csv"]
+    assert _subjects(diagnostics, "DOCTOR.SINGLE_COPY") == ["legacy_feed"]
+    assert "R_VER_1" in _subjects(diagnostics, "RUN.STALE")
+    assert _has(diagnostics, "DOC.HANDOVER_STALE", "DOC1")

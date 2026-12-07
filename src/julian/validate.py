@@ -1,0 +1,1700 @@
+"""The pure validation engine: the eight fail-closed rules, cascades, doctor, gate.
+
+PRD §6.4 lists what must fail closed. This module states each rule once, as a
+function over a :class:`Facts` value — the parsed manifest, the parsed run
+manifests, probe states, pin and dependency verification results, the README
+text, the handover table and (for ``doctor``) a directory listing. Nothing here
+reads a file, runs git or touches the network except :func:`load_facts`, the
+single I/O boundary; :func:`check` is that loader plus :func:`evaluate`, so every
+rule can be tested by constructing facts directly.
+
+The rules and their codes (``subject`` is always an object id, never a path):
+
+1. ``PIN.MISMATCH`` / ``PIN.MISSING`` / ``PIN.REMOTE_UNVERIFIABLE`` — a pin or
+   dependency whose fingerprint no longer matches, or whose remote copy has not
+   been verified.
+2. ``FINDING.ORPHAN`` — a Finding whose Run is missing, failed, incomplete,
+   invalidated, or exploratory (when the Finding is attested).
+3. ``RUN.DIRTY_TREE`` — a confirmatory **or verification** run from a dirty
+   tree (PRD §6.4 rule 3 names both; ``runs.py`` covers confirmatory only).
+4. ``CLAIM.UNFROZEN`` / ``CLAIM.PROTOCOL_DRIFT`` — a confirmatory run against an
+   unfrozen, superseded or wrong-revision Claim, or a Claim whose recorded
+   fingerprint or protocol digest no longer matches its body.
+5. ``PROBE.BLOCKING`` — a confirmatory or verification run while a required
+   Probe (attached to the Thesis, to a consumed pin, or to a consumed engine)
+   is not confirmed.
+6. ``VERDICT.TIER`` / ``VERDICT.NO_FINDING`` — a Verdict above its weakest cited
+   Finding or an unresolved ablation ceiling, or one that cites nothing while
+   claiming more than inconclusive.
+7. ``RELEASE.UNVERIFIED_PIN`` / ``RELEASE.LOCAL_ONLY_OUTPUT`` /
+   ``RELEASE.MANIFEST_DRIFT`` — a Release (or a retirement) over an unverified
+   pin, a local-only Finding output, or a run manifest that no longer matches
+   its recorded digest.
+8. ``REVIEW.BLOCKING`` — a promotion facing an open high-severity Review.
+
+Cascades are reported, never enforced: ``CASCADE.PROBE_RUN``,
+``CASCADE.PROBE_FINDING``, ``CASCADE.PROBE_VERDICT``, ``CASCADE.PROBE_RELEASE``
+and ``CASCADE.PIN_DESCENDANT`` are warnings that name each object a refuted
+Probe or an invalidated parent pin reaches. The build fails on the error
+diagnostics; the cascade trace tells a reader what the append-only invalidation
+already implies.
+
+:func:`doctor` adds the doctor-only checks (unmanaged files, template drift,
+stale runs, stale handover, duplicate ids, the ``docs/`` boundary and single-copy
+pins); all are warnings, and warnings never fail a build (PRD §5.4). A
+:class:`Diagnostic` carries no message body, so the fix lives in ``hint``.
+
+Ordering is deterministic: errors first, then the cascade chain in invalidation
+order, then by code, subject and hint. The same facts always produce the same
+list.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from julian import hashing, manifest, pins, readme, runs
+from julian.model import TIER_RANK, Diagnostic
+
+__all__ = [
+    "Facts",
+    "TRANSITIONS",
+    "MANIFEST_NAME",
+    "PIN_MATCH",
+    "PIN_MISMATCH",
+    "PIN_MISSING",
+    "PIN_UNVERIFIABLE",
+    "load_facts",
+    "evaluate",
+    "check",
+    "doctor",
+    "gate",
+]
+
+#: The one manifest a repository has (AGENTS.md: no sidecar of truth).
+MANIFEST_NAME = "RESEARCH.toml"
+
+#: Pin/dependency verification outcomes a caller injects into :class:`Facts`.
+PIN_MATCH = "match"
+PIN_MISMATCH = "mismatch"
+PIN_MISSING = "missing"
+PIN_UNVERIFIABLE = "unverifiable"
+
+#: Run classes that carry evidence and must satisfy the run rules.
+EVIDENCE_CLASSES = ("confirmatory", "verification")
+
+#: Claim states that a confirmatory run may bind to (PRD §6.3).
+USABLE_CLAIM_STATES = ("frozen", "adjudicated")
+
+#: Claim states that forbid new evidence.
+DEAD_CLAIM_STATES = ("draft", "superseded", "withdrawn")
+
+#: Run states that can never support a Finding (PRD §6.4 rule 2).
+ORPHANING_RUN_STATES = ("failed", "incomplete", "invalidated")
+
+#: Transitions :func:`gate` understands (PRD §9).
+TRANSITIONS = ("freeze", "verify", "release", "retire")
+
+#: Review severities that block a promotion (PRD §6.4 rule 8).
+BLOCKING_SEVERITIES = ("high", "critical", "blocker")
+
+#: Kinds a doctor pass requires a template from (PRD §8, template res-v3).
+TEMPLATE_VERSION = "res-v3"
+
+#: The 24 h staleness threshold for a ``recorded`` run (doctor, PRD §6.3 D4).
+STALE_AFTER_HOURS = 24
+
+#: Root files a res-v3 scaffold writes; anything else at the root is unmanaged.
+MANAGED_ROOT_FILES = frozenset(
+    {"RESEARCH.toml", "README.md", "run.py", "Makefile", ".gitignore"}
+)
+
+#: Directories a research repository owns (PRD §2.3, §7, §8).
+MANAGED_PREFIXES = ("notes/", "data/", "runs/", "releases/", "deps/", "experiments/")
+
+#: A directory that is always a boundary violation, never "unmanaged" (PRD §2.3).
+BOUNDARY_PREFIXES = ("docs/", ".david/")
+
+#: Cascade order: the append-only invalidation chain, run to release.
+CASCADE_ORDER = (
+    "CASCADE.PROBE_RUN",
+    "CASCADE.PROBE_FINDING",
+    "CASCADE.PROBE_VERDICT",
+    "CASCADE.PROBE_RELEASE",
+    "CASCADE.PIN_DESCENDANT",
+)
+
+#: Diagnostic-code prefixes each transition filters on.
+_TRANSITION_CODES: dict[str, tuple[str, ...]] = {
+    "freeze": ("CLAIM.", "REVIEW."),
+    "verify": ("RUN.", "CLAIM.", "PROBE.", "FINDING.", "REVIEW."),
+    "release": (
+        "PIN.",
+        "FINDING.",
+        "VERDICT.",
+        "PROBE.",
+        "RELEASE.",
+        "REVIEW.",
+        "RUN.",
+        "CLAIM.",
+    ),
+    "retire": (
+        "PIN.",
+        "FINDING.",
+        "VERDICT.",
+        "PROBE.",
+        "RELEASE.",
+        "REVIEW.",
+        "RUN.",
+        "CLAIM.",
+    ),
+}
+
+_CLAIM_REF = re.compile(r"^(?P<id>[^@\s]+)(?:@rev(?P<rev>\d+))?$")
+
+
+# --- facts -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Facts:
+    """Everything the rules may look at, and nothing else.
+
+    ``manifest`` is the plain (``tomlkit`` unwrapped) ``RESEARCH.toml``;
+    ``runs`` maps a run id to its parsed ``runs/<id>/manifest.toml``.
+    ``probe_states`` overrides a manifest probe's state (a caller may have
+    recorded a later answer). ``pin_checks`` and ``dependency_checks`` map a pin
+    name / dependency subject to one of :data:`PIN_MATCH`, :data:`PIN_MISMATCH`,
+    :data:`PIN_MISSING` or :data:`PIN_UNVERIFIABLE`. ``protocols`` maps a Claim id
+    to the evaluation-protocol mapping whose digest the Claim records.
+
+    ``manifest_digests`` maps a run id to the digest of its run manifest as it
+    exists now (the Release records the digest it froze). ``output_durability``
+    maps a Finding output digest to whether a durable copy exists; an absent
+    entry means "not recorded", which is never an error. ``files`` is a
+    repository-relative directory listing for :func:`doctor` and ``now`` is the
+    clock reference for the 24 h staleness rule (``None`` reads the clock —
+    :func:`evaluate` never consults it).
+    """
+
+    manifest: Mapping[str, Any] = field(default_factory=dict)
+    runs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    probe_states: Mapping[str, str] = field(default_factory=dict)
+    pin_checks: Mapping[str, str] = field(default_factory=dict)
+    dependency_checks: Mapping[str, str] = field(default_factory=dict)
+    protocols: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    readme: str = ""
+    handover: Mapping[str, Any] | None = None
+    manifest_digests: Mapping[str, str] = field(default_factory=dict)
+    output_durability: Mapping[str, bool] = field(default_factory=dict)
+    files: Sequence[str] = ()
+    now: _dt.datetime | None = None
+
+    def entries(self, kind: str) -> list[Mapping[str, Any]]:
+        """The ``[[<kind>]]`` entries of the manifest, as plain mappings."""
+        return _entries(self.manifest, kind)
+
+
+# --- small readers ----------------------------------------------------------
+
+
+def _plain(value: Any) -> Any:
+    """Return a plain Python value, unwrapping ``tomlkit`` items."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    unwrap = getattr(value, "unwrap", None)
+    if callable(unwrap):
+        unwrapped = unwrap()
+        if unwrapped is not value:
+            return _plain(unwrapped)
+    return value
+
+
+def _entries(document: Any, kind: str) -> list[Mapping[str, Any]]:
+    """Return the mapping entries of ``document[kind]``; tolerate anything."""
+    if not hasattr(document, "get"):
+        return []
+    value = document.get(kind)
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item for item in value if hasattr(item, "get")]
+
+
+def _text(value: Any) -> str:
+    """Return ``value`` as a stripped string (``tomlkit`` items included)."""
+    plain = _plain(value)
+    if plain is None:
+        return ""
+    if isinstance(plain, str):
+        return plain.strip()
+    return str(plain).strip()
+
+
+def _ids(value: Any) -> list[str]:
+    """Return the distinct non-empty id strings in ``value``, in order.
+
+    A mapping's keys are its ids: a Release's ``manifests`` table maps run id to
+    digest, and the ids are what its rules need.
+    """
+    plain = _plain(value)
+    if isinstance(plain, str):
+        return [plain.strip()] if plain.strip() else []
+    if isinstance(plain, Mapping):
+        return [str(key).strip() for key in plain if str(key).strip()]
+    if not isinstance(plain, (list, tuple)):
+        return []
+    found: dict[str, None] = {}
+    for item in plain:
+        text = _text(item)
+        if text:
+            found.setdefault(text, None)
+    return list(found)
+
+
+def _flag(value: Any) -> bool:
+    """Truthiness that treats a missing key as false."""
+    return bool(_plain(value))
+
+
+def _claim_ref(value: Any) -> tuple[str, int | None]:
+    """Split ``C1@rev2`` into ``("C1", 2)``; ``("@rev")`` is not required."""
+    text = _text(value)
+    match = _CLAIM_REF.match(text)
+    if match is None:
+        return text, None
+    revision = match.group("rev")
+    return match.group("id"), (int(revision) if revision is not None else None)
+
+
+def _tier_rank(value: Any) -> int | None:
+    """Return the rank of an evidence tier, or ``None`` when it is unknown."""
+    return TIER_RANK.get(_text(value))
+
+
+def _claim_for(manifest_doc: Mapping[str, Any], claim_id: str) -> Mapping[str, Any] | None:
+    """Return the manifest's Claim entry with ``claim_id``, or ``None``."""
+    for entry in _entries(manifest_doc, "claim"):
+        if _text(entry.get("id")) == claim_id:
+            return entry
+    return None
+
+
+def _run_index(facts: Facts) -> dict[str, Mapping[str, Any]]:
+    """Return every known run, the run manifests winning over the mirror.
+
+    ``RESEARCH.toml`` carries a ``[[run]]`` summary for each recorded run and
+    ``runs/<id>/manifest.toml`` is the immutable record. The latter is
+    authoritative, but a hand-made manifest entry with no file still has to be
+    judged — a Finding citing it is exactly the missing-run case of rule 2.
+    """
+    merged: dict[str, Mapping[str, Any]] = {}
+    for entry in facts.entries("run"):
+        run_id = _text(entry.get("id"))
+        if run_id:
+            merged[run_id] = entry
+    for run_id, document in facts.runs.items():
+        key = _text(run_id)
+        if key and hasattr(document, "get"):
+            merged[key] = document
+    return merged
+
+
+def _probes(facts: Facts) -> list[Mapping[str, Any]]:
+    """Return probes as mappings with ``state`` replaced by a recorded answer."""
+    probes: list[Mapping[str, Any]] = []
+    for entry in facts.entries("probe"):
+        probe = dict(entry)
+        probe_id = _text(entry.get("id"))
+        if probe_id and probe_id in facts.probe_states:
+            probe["state"] = facts.probe_states[probe_id]
+        probes.append(probe)
+    return probes
+
+
+def _probe_target(subject: Any) -> tuple[str, str]:
+    """Return ``(kind, target)`` for a probe ``subject`` (``pin:``, ``engine:``)."""
+    text = _text(subject)
+    for prefix, kind in (
+        ("pin:", "pin"),
+        ("dependency:", "dependency"),
+        ("engine:", "dependency"),
+    ):
+        if text.startswith(prefix):
+            return kind, text[len(prefix) :].strip()
+    return "thesis", ""
+
+
+def _run_pins(run: Mapping[str, Any]) -> set[str]:
+    """Return the pin names a run records it consumed."""
+    return set(_ids(run.get("pins")))
+
+
+def _run_engines(run: Mapping[str, Any]) -> set[str]:
+    """Return the dependency/engine subjects a run records it consumed."""
+    for key in ("requires", "dependencies", "engines"):
+        found = _ids(run.get(key))
+        if found:
+            return set(found)
+    return set()
+
+
+def _probe_gates(probe: Mapping[str, Any], run: Mapping[str, Any]) -> bool:
+    """True when ``probe`` is attached to something ``run`` consumed.
+
+    A probe on the Thesis gates every evidence run. A probe on a pin gates the
+    runs that record that pin. A probe on a dependency or engine gates the runs
+    that record it; a run that records no dependency at all is treated as
+    consuming the declared engines, because the alternative is to let an
+    unrecorded engine pass silently (PRD §6.4 rule 5, decision 15).
+    """
+    kind, target = _probe_target(probe.get("subject"))
+    if kind == "thesis":
+        return True
+    if kind == "pin":
+        return target in _run_pins(run)
+    engines = _run_engines(run)
+    if not engines:
+        # A run that records no engine is treated as consuming the declared
+        # engines: the alternative is to let an unrecorded engine pass silently.
+        return True
+    return target in engines
+
+
+def _dependency_subject(entry: Mapping[str, Any]) -> str:
+    """Return the id-shaped subject of a ``[[requires]]`` entry."""
+    repo = _text(entry.get("repo"))
+    release = _text(entry.get("release"))
+    return f"{repo}@{release}" if release else repo
+
+
+def _sorted(diagnostics: Iterable[Diagnostic]) -> list[Diagnostic]:
+    """Return diagnostics in the documented deterministic order."""
+
+    def key(diagnostic: Diagnostic) -> tuple[int, int, str, str, str]:
+        if diagnostic.is_error:
+            return (0, 0, diagnostic.code, diagnostic.subject, diagnostic.hint)
+        if diagnostic.code in CASCADE_ORDER:
+            return (
+                1,
+                1 + CASCADE_ORDER.index(diagnostic.code),
+                diagnostic.code,
+                diagnostic.subject,
+                diagnostic.hint,
+            )
+        return (1, 0, diagnostic.code, diagnostic.subject, diagnostic.hint)
+
+    return sorted(diagnostics, key=key)
+
+
+# --- rule 1: pins and dependencies -----------------------------------------
+
+
+def _rule_pins(facts: Facts) -> list[Diagnostic]:
+    """Rule 1 — any fingerprint mismatch on a pin or Dependency, local or remote.
+
+    A mismatch names the pin and both fingerprints. A pin that records a remote
+    copy but not its verification is ``PIN.REMOTE_UNVERIFIABLE``: the bytes on
+    the artifact host are the only durable copy, and an unread remote is never
+    assumed (PRD §6.4 rule 1, §10, use case K4).
+    """
+    diagnostics: list[Diagnostic] = []
+    for entry in facts.entries("data"):
+        name = _text(entry.get("name"))
+        if not name:
+            continue
+        state = facts.pin_checks.get(name)
+        if state == PIN_MISMATCH:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.MISMATCH",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r}: the bytes no longer match the recorded sha256;"
+                        " re-hash them, and if they changed mint a new pin"
+                        " (PRD §6.4 rule 1)"
+                    ),
+                )
+            )
+        elif state == PIN_MISSING:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.MISSING",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r}: a member is absent, so the fingerprint cannot be"
+                        " re-derived; restore the bytes or record the pin as invalidated"
+                    ),
+                )
+            )
+        remote = _text(entry.get("remote"))
+        verified = _flag(entry.get("verified"))
+        if remote and not verified and state != PIN_MISMATCH:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.REMOTE_UNVERIFIABLE",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r} records remote {remote} but its remote fingerprint"
+                        " has not been verified; run `julian pin verify` before this pin"
+                        " can gate a promotion (PRD §6.4 rule 1)"
+                    ),
+                )
+            )
+
+    for entry in facts.entries("requires"):
+        subject = _dependency_subject(entry)
+        state = (
+            facts.dependency_checks.get(subject)
+            or facts.dependency_checks.get(_text(entry.get("repo")))
+            or PIN_MATCH
+        )
+        if state == PIN_MISMATCH:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.MISMATCH",
+                    "error",
+                    subject=subject,
+                    hint=(
+                        f"dependency {subject} no longer matches the recorded sha256;"
+                        " pin the verified revision, never a moving ref (PRD §6.4 rule 1)"
+                    ),
+                )
+            )
+        elif state == PIN_MISSING:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.MISSING",
+                    "error",
+                    subject=subject,
+                    hint=f"dependency {subject}: the pinned snapshot is absent",
+                )
+            )
+    return diagnostics
+
+
+# --- rule 2: orphan findings -----------------------------------------------
+
+
+def _rule_findings(facts: Facts) -> list[Diagnostic]:
+    """Rule 2 — a Finding whose Run cannot support it.
+
+    Missing, failed, incomplete and invalidated runs orphan every Finding;
+    an exploratory run orphans an *attested* Finding, because exploration is
+    free and attestation is not (PRD §5.9). A Finding already marked invalidated
+    is the append-only record of that history, not a new failure.
+    """
+    diagnostics: list[Diagnostic] = []
+    run_index = _run_index(facts)
+    for finding in facts.entries("finding"):
+        finding_id = _text(finding.get("id"))
+        if not finding_id:
+            continue
+        state = _text(finding.get("state"))
+        if state == "invalidated":
+            continue
+        run_id = _text(finding.get("run"))
+        run = run_index.get(run_id)
+        reason = ""
+        if not run_id:
+            reason = "it names no run"
+        elif run is None:
+            reason = f"run {run_id!r} is not recorded in this repository"
+        else:
+            run_state = _text(run.get("state"))
+            run_class = _text(run.get("class") or run.get("run_class"))
+            if run_state in ORPHANING_RUN_STATES:
+                reason = f"run {run_id!r} is {run_state}"
+            elif run_class == "exploratory" and state == "attested":
+                reason = (
+                    f"run {run_id!r} is exploratory; an exploratory run cannot"
+                    " attest a Finding"
+                )
+        if reason:
+            diagnostics.append(
+                Diagnostic(
+                    "FINDING.ORPHAN",
+                    "error",
+                    subject=finding_id,
+                    hint=(
+                        f"finding {finding_id} cannot stand: {reason}."
+                        " Record a Finding against a verified confirmatory run"
+                        " (PRD §6.4 rule 2)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+# --- rule 3: dirty tree ----------------------------------------------------
+
+
+def _rule_runs(facts: Facts) -> list[Diagnostic]:
+    """Rule 3 — a confirmatory **or verification** run from a dirty tree.
+
+    ``runs.py`` reports the confirmatory half; PRD §6.4 rule 3 names both, and a
+    verification run from an uncommitted tree proves the re-run, not the code.
+    """
+    diagnostics: list[Diagnostic] = []
+    for run_id, run in sorted(_run_index(facts).items()):
+        run_class = _text(run.get("class") or run.get("run_class"))
+        if run_class not in EVIDENCE_CLASSES:
+            continue
+        tree = _text(run.get("tree"))
+        if tree == "clean":
+            continue
+        diagnostics.append(
+            Diagnostic(
+                "RUN.DIRTY_TREE",
+                "error",
+                subject=run_id,
+                hint=(
+                    f"{run_class} run {run_id} recorded tree {tree or 'unrecorded'!r};"
+                    " only a run from a clean tree is evidence — commit, then re-run"
+                    " (PRD §6.4 rule 3)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+# --- rule 4: claim freeze and protocol -------------------------------------
+
+
+def _rule_claims(facts: Facts) -> list[Diagnostic]:
+    """Rule 4 — a confirmatory run against an unfrozen or altered Claim revision.
+
+    The run names ``C1@rev2``; the manifest must hold that Claim, at that
+    revision, in a frozen (or adjudicated) state. The Claim's own fingerprint is
+    recomputed from its body, and when the evaluation-protocol mapping is
+    available its digest must equal the recorded ``protocol`` — otherwise the
+    protocol was edited after the lock (PRD §6.3, §6.4 rule 4).
+    """
+    diagnostics: list[Diagnostic] = []
+    reported: dict[tuple[str, str], str] = {}
+    for run_id, run in sorted(_run_index(facts).items()):
+        if _text(run.get("class") or run.get("run_class")) != "confirmatory":
+            continue
+        claim_id, revision = _claim_ref(run.get("claim"))
+        if not claim_id:
+            continue
+        claim = _claim_for(facts.manifest, claim_id)
+        reason = ""
+        code = "CLAIM.UNFROZEN"
+        if claim is None:
+            reason = f"run {run_id!r} names claim {claim_id!r}, which is not recorded"
+        else:
+            state = _text(claim.get("state"))
+            if state in DEAD_CLAIM_STATES or state not in USABLE_CLAIM_STATES:
+                reason = (
+                    f"claim {claim_id} is {state or 'unstated'}; a confirmatory run"
+                    " binds a frozen revision"
+                )
+            else:
+                current_rev = claim.get("rev")
+                if revision is not None and current_rev not in (None, ""):
+                    try:
+                        stored_rev: int | None = int(current_rev)
+                    except (TypeError, ValueError):
+                        stored_rev = None
+                    if stored_rev is not None and stored_rev != revision:
+                        reason = (
+                            f"run {run_id!r} reads rev{revision}, the current revision"
+                            f" is rev{current_rev}; freeze a new revision and run again"
+                        )
+                if not reason:
+                    digest = hashing.claim_digest(
+                        _text(claim.get("statement")),
+                        _text(claim.get("falsifier")),
+                        _text(claim.get("decision")),
+                        _text(claim.get("protocol")),
+                    )
+                    recorded = _text(claim.get("sha256"))
+                    protocol = facts.protocols.get(claim_id)
+                    protocol_now = (
+                        hashing.protocol_digest(protocol) if protocol is not None else ""
+                    )
+                    if recorded and digest != recorded:
+                        code = "CLAIM.PROTOCOL_DRIFT"
+                        reason = (
+                            f"claim {claim_id}'s recorded fingerprint {recorded} no longer"
+                            f" matches its body ({digest}); the frozen text was edited"
+                            " after the anchor"
+                        )
+                    elif protocol is not None and protocol_now != _text(claim.get("protocol")):
+                        code = "CLAIM.PROTOCOL_DRIFT"
+                        reason = (
+                            f"claim {claim_id}'s protocol digest {_text(claim.get('protocol'))}"
+                            f" no longer matches the protocol file ({protocol_now})"
+                        )
+        if not reason:
+            continue
+        key = (code, claim_id)
+        if key in reported:
+            continue
+        reported[key] = reason
+        diagnostics.append(
+            Diagnostic(
+                code,
+                "error",
+                subject=claim_id,
+                hint=(
+                    f"{reason}. Freeze the revision with its falsifier, decision rule and"
+                    " protocol before recording confirmatory evidence (PRD §6.4 rule 4)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+# --- rule 5: probe gating --------------------------------------------------
+
+
+def _rule_probes(facts: Facts) -> list[Diagnostic]:
+    """Rule 5 — an evidence run while a required Probe is not confirmed.
+
+    Required means attached to the Thesis, to a pin the run consumed, or to an
+    engine/dependency it consumed (PRD §6.4 rule 5, decision 15). A declared
+    probe is unconfirmed; a refuted or expired one is not a pass either.
+    """
+    diagnostics: list[Diagnostic] = []
+    blockers = [probe for probe in _probes(facts) if _text(probe.get("state")) != "confirmed"]
+    if not blockers:
+        return diagnostics
+    for run_id, run in sorted(_run_index(facts).items()):
+        run_class = _text(run.get("class") or run.get("run_class"))
+        if run_class not in EVIDENCE_CLASSES:
+            continue
+        for probe in blockers:
+            if not _probe_gates(probe, run):
+                continue
+            probe_id = _text(probe.get("id"))
+            state = _text(probe.get("state"))
+            diagnostics.append(
+                Diagnostic(
+                    "PROBE.BLOCKING",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"{run_class} run {run_id} consumes {_text(probe.get('subject')) or 'the thesis'}"
+                        f" and probe {probe_id} is {state or 'unstated'}; confirm the probe"
+                        " or record the run as exploratory (PRD §6.4 rule 5)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+# --- rule 6: verdict tier --------------------------------------------------
+
+
+def _ablation_ceiling(obj: Mapping[str, Any]) -> int | None:
+    """Return the weakest unresolved ablation ceiling of ``obj``, if any.
+
+    An ablation is a label (a string) or a mapping. Only a mapping that declares
+    a ``ceiling`` (or ``tier``) and is not marked ``resolved: true`` caps the
+    claim; a descriptive label is a record, not a limit (PRD §6.4 rule 6).
+    """
+    ceilings: list[int] = []
+    ablations = _plain(obj.get("ablations"))
+    if isinstance(ablations, (list, tuple)):
+        for entry in ablations:
+            if not isinstance(entry, Mapping):
+                continue
+            if entry.get("resolved") is True:
+                continue
+            rank = _tier_rank(entry.get("ceiling") or entry.get("tier"))
+            if rank is not None:
+                ceilings.append(rank)
+    if _plain(obj.get("ceiling_resolved")) is not True:
+        rank = _tier_rank(obj.get("ceiling"))
+        if rank is not None:
+            ceilings.append(rank)
+    return min(ceilings) if ceilings else None
+
+
+def _rule_verdicts(facts: Facts) -> list[Diagnostic]:
+    """Rule 6 — tier monotonicity and the nothing-cited Verdict.
+
+    A Verdict is no stronger than the weakest Finding it cites and no stronger
+    than an unresolved ablation ceiling. A Verdict that cites nothing may only be
+    inconclusive; anything else is a claim without evidence (PRD §6.4 rule 6).
+    """
+    diagnostics: list[Diagnostic] = []
+    findings = {
+        _text(entry.get("id")): entry
+        for entry in facts.entries("finding")
+        if _text(entry.get("id"))
+    }
+    for verdict in facts.entries("verdict"):
+        verdict_id = _text(verdict.get("id"))
+        if not verdict_id:
+            continue
+        verdict_rank = _tier_rank(verdict.get("tier"))
+        cited = _ids(verdict.get("findings"))
+        if not cited:
+            outcome = _text(verdict.get("outcome") or verdict.get("conclusion"))
+            if outcome == "inconclusive" and (verdict_rank or 0) == 0:
+                continue
+            diagnostics.append(
+                Diagnostic(
+                    "VERDICT.NO_FINDING",
+                    "error",
+                    subject=verdict_id,
+                    hint=(
+                        f"verdict {verdict_id} cites no Finding; an evidence-free verdict"
+                        " may only be inconclusive — cite the Findings it adjudicates"
+                        " (PRD §6.4 rule 6)"
+                    ),
+                )
+            )
+            continue
+
+        tiers: list[int] = []
+        broken = ""
+        for finding_id in cited:
+            finding = findings.get(finding_id)
+            if finding is None:
+                broken = f"it cites finding {finding_id!r}, which is not recorded"
+                break
+            rank = _tier_rank(finding.get("tier"))
+            if rank is not None:
+                tiers.append(rank)
+        if broken:
+            diagnostics.append(
+                Diagnostic(
+                    "VERDICT.TIER",
+                    "error",
+                    subject=verdict_id,
+                    hint=f"verdict {verdict_id}: {broken}; a tier cannot be verified",
+                )
+            )
+            continue
+
+        ceiling = _ablation_ceiling(verdict)
+        for finding_id in cited:
+            finding_ceiling = _ablation_ceiling(findings[finding_id])
+            if finding_ceiling is not None:
+                ceiling = (
+                    finding_ceiling
+                    if ceiling is None
+                    else min(ceiling, finding_ceiling)
+                )
+        weakest = min(tiers) if tiers else None
+        limit = weakest if ceiling is None else (
+            ceiling if weakest is None else min(ceiling, weakest)
+        )
+        if verdict_rank is not None and limit is not None and verdict_rank > limit:
+            diagnostics.append(
+                Diagnostic(
+                    "VERDICT.TIER",
+                    "error",
+                    subject=verdict_id,
+                    hint=(
+                        f"verdict {verdict_id} is {_text(verdict.get('tier'))} but its"
+                        f" weakest cited evidence is {_tier_name(limit)}; lower the tier"
+                        " or cite stronger evidence (PRD §6.4 rule 6)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+def _tier_name(rank: int) -> str:
+    """Return the evidence-tier name at ``rank`` (helper for hints)."""
+    for tier, value in TIER_RANK.items():
+        if value == rank:
+            return tier
+    return f"rank {rank}"
+
+
+# --- rule 7: release and retirement ----------------------------------------
+
+
+def _pin_verified(entry: Mapping[str, Any], facts: Facts) -> bool:
+    """True when a pin's remote copy is verified and its bytes still match."""
+    name = _text(entry.get("name"))
+    if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING):
+        return False
+    return _flag(entry.get("verified")) and bool(_text(entry.get("remote")))
+
+
+def _release_pins(
+    facts: Facts, run_index: Mapping[str, Mapping[str, Any]]
+) -> dict[str, set[str]]:
+    """Map a Release id to the pins its snapshotted runs consumed."""
+    scope: dict[str, set[str]] = {}
+    for release in facts.entries("release"):
+        release_id = _text(release.get("id"))
+        if not release_id:
+            continue
+        consumed: set[str] = set()
+        for run_id in _ids(release.get("manifests")):
+            run = run_index.get(run_id)
+            if run is not None:
+                consumed |= _run_pins(run)
+        claimed = set(_ids(release.get("claims")))
+        if not consumed and claimed:
+            for run in run_index.values():
+                if _text(run.get("class") or run.get("run_class")) in EVIDENCE_CLASSES:
+                    if _ids(run.get("claim")) and _claim_ref(run.get("claim"))[0] in {
+                        _claim_ref(claim_id)[0] for claim_id in claimed
+                    }:
+                        consumed |= _run_pins(run)
+        scope[release_id] = consumed
+    return scope
+
+
+def _rule_releases(facts: Facts) -> list[Diagnostic]:
+    """Rule 7 — durable, digest-verified promotion.
+
+    A published Release (and a retirement) may not ride an unverified pin, a
+    Finding-cited output that exists only locally, or a run manifest whose
+    digest changed after it was frozen. Each diagnostic names the Release; the
+    hint names the pin, output or run to fix.
+    """
+    diagnostics: list[Diagnostic] = []
+    run_index = _run_index(facts)
+    findings = facts.entries("finding")
+    pins_by_name = {
+        _text(entry.get("name")): entry
+        for entry in facts.entries("data")
+        if _text(entry.get("name"))
+    }
+    scope = _release_pins(facts, run_index)
+
+    for release in facts.entries("release"):
+        release_id = _text(release.get("id"))
+        if not release_id or _text(release.get("state")) != "published":
+            continue
+        for pin_name in sorted(scope.get(release_id, ())):
+            entry = pins_by_name.get(pin_name)
+            if entry is None:
+                diagnostics.append(
+                    Diagnostic(
+                        "RELEASE.UNVERIFIED_PIN",
+                        "error",
+                        subject=release_id,
+                        hint=(
+                            f"release {release_id} snapshots a run that consumed pin"
+                            f" {pin_name!r}, which is not recorded"
+                        ),
+                    )
+                )
+                continue
+            if not _pin_verified(entry, facts):
+                diagnostics.append(
+                    Diagnostic(
+                        "RELEASE.UNVERIFIED_PIN",
+                        "error",
+                        subject=release_id,
+                        hint=(
+                            f"release {release_id} cites pin {pin_name!r}, whose remote"
+                            " fingerprint is not verified; verify it or drop the run"
+                            " from the release (PRD §6.4 rule 7, §10)"
+                        ),
+                    )
+                )
+
+        released_runs = set(_ids(release.get("manifests")))
+        for finding in findings:
+            if _text(finding.get("run")) not in released_runs:
+                continue
+            digest_values = _plain(finding.get("outputs"))
+            if isinstance(digest_values, Mapping):
+                digests = [_text(value) for value in digest_values.values()]
+            elif isinstance(digest_values, (list, tuple)):
+                digests = [_text(value) for value in digest_values]
+            else:
+                digests = [_text(digest_values)]
+            for digest in digests:
+                if digest and facts.output_durability.get(digest) is False:
+                    diagnostics.append(
+                        Diagnostic(
+                            "RELEASE.LOCAL_ONLY_OUTPUT",
+                            "error",
+                            subject=release_id,
+                            hint=(
+                                f"release {release_id} cites finding"
+                                f" {_text(finding.get('id'))} whose output {digest} exists"
+                                " only locally; copy it to the artifact host before the"
+                                " release is durable (PRD §6.4 rule 7, §10)"
+                            ),
+                        )
+                    )
+
+        for run_id, recorded in sorted(
+            (_text(key), _text(value))
+            for key, value in _plain(release.get("manifests") or {}).items()
+        ):
+            current = facts.manifest_digests.get(run_id, "")
+            if recorded and current and current != recorded:
+                diagnostics.append(
+                    Diagnostic(
+                        "RELEASE.MANIFEST_DRIFT",
+                        "error",
+                        subject=release_id,
+                        hint=(
+                            f"release {release_id} froze run {run_id} manifest digest"
+                            f" {recorded}, but the manifest now hashes to {current}; an"
+                            " immutable run manifest was edited after publication"
+                            " (PRD §6.4 rule 7, NF7)"
+                        ),
+                    )
+                )
+
+    if _text(facts.manifest.get("thesis")) == "retired":
+        thesis_id = _text(facts.manifest.get("id")) or "thesis"
+        for name, entry in sorted(pins_by_name.items()):
+            if not _pin_verified(entry, facts) or not _flag(entry.get("replicated")):
+                diagnostics.append(
+                    Diagnostic(
+                        "RELEASE.UNVERIFIED_PIN",
+                        "error",
+                        subject=thesis_id,
+                        hint=(
+                            f"retirement requires every pin verified off-host; pin"
+                            f" {name!r} is single-copy or unverified. Retire only when"
+                            " the final Release's bytes are durable (PRD §6.4 rule 7, §10)"
+                        ),
+                    )
+                )
+    return diagnostics
+
+
+# --- rule 8: blocking reviews ----------------------------------------------
+
+
+def _rule_reviews(facts: Facts) -> list[Diagnostic]:
+    """Rule 8 — any promotion facing an open high-severity Review.
+
+    A promotion is a Claim adjudicated, a Finding attested, a Verdict accepted,
+    a Release published, or a Thesis concluded/retired. An open high-severity
+    Review whose subject is one of those blocks it; a Review of a draft blocks
+    nothing yet (PRD §6.4 rule 8).
+    """
+    diagnostics: list[Diagnostic] = []
+    thesis = _text(facts.manifest.get("thesis"))
+    promoted: dict[str, str] = {}
+    for claim in facts.entries("claim"):
+        if _text(claim.get("state")) == "adjudicated":
+            promoted[_text(claim.get("id"))] = "adjudication"
+    for finding in facts.entries("finding"):
+        if _text(finding.get("state")) == "attested":
+            promoted[_text(finding.get("id"))] = "attestation"
+    for verdict in facts.entries("verdict"):
+        if _text(verdict.get("state")) == "accepted":
+            promoted[_text(verdict.get("id"))] = "acceptance"
+    for release in facts.entries("release"):
+        if _text(release.get("state")) == "published":
+            promoted[_text(release.get("id"))] = "publication"
+    if thesis in ("concluded", "retired"):
+        promoted[_text(facts.manifest.get("id")) or "thesis"] = "conclusion"
+        promoted["thesis"] = "conclusion"
+
+    for review in facts.entries("review"):
+        if _text(review.get("state")) != "open":
+            continue
+        if _text(review.get("severity")).lower() not in BLOCKING_SEVERITIES:
+            continue
+        subject = _text(review.get("subject"))
+        if subject not in promoted:
+            continue
+        if subject == "thesis":
+            subject = _text(facts.manifest.get("id")) or "thesis"
+        review_id = _text(review.get("id"))
+        diagnostics.append(
+            Diagnostic(
+                "REVIEW.BLOCKING",
+                "error",
+                subject=subject,
+                hint=(
+                    f"review {review_id} is open at severity"
+                    f" {_text(review.get('severity'))} and inspects {subject}; resolve or"
+                    f" waive it before {promoted.get(subject, 'promotion')}"
+                    " (PRD §6.4 rule 8)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+# --- cascades --------------------------------------------------------------
+
+
+def _invalidating_ancestor(
+    index: Mapping[str, Mapping[str, Any]], name: str
+) -> str | None:
+    """Return the flagged ancestor that invalidates ``name``, or ``None``.
+
+    Depth-first over ``parents`` with a visited set: a diamond is walked once
+    and a loop terminates, because the manifest is a file another writer can
+    edit.
+    """
+    visited: set[str] = set()
+    stack = [name]
+    while stack:
+        current = stack.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        entry = index.get(current)
+        if entry is None:
+            continue
+        if current != name and _flag(entry.get("invalidated")):
+            return current
+        stack.extend(reversed(_ids(entry.get("parents"))))
+    return None
+
+
+def _rule_cascades(facts: Facts) -> list[Diagnostic]:
+    """Report the append-only invalidation chain, one diagnostic per object.
+
+    A refuted Probe reaches the confirmatory runs it gated, their Findings, the
+    Verdicts citing those Findings and the Releases carrying those Verdicts. An
+    invalidated parent pin reaches every derived descendant once — a diamond of
+    parents reports each pin once, not once per path (PRD §6.3, §6.4).
+    """
+    diagnostics: list[Diagnostic] = []
+    run_index = _run_index(facts)
+    refuted = [probe for probe in _probes(facts) if _text(probe.get("state")) == "refuted"]
+
+    dependent_runs: dict[str, str] = {}
+    for run_id, run in sorted(run_index.items()):
+        if _text(run.get("class") or run.get("run_class")) != "confirmatory":
+            continue
+        for probe in refuted:
+            if _probe_gates(probe, run):
+                dependent_runs.setdefault(run_id, _text(probe.get("id")))
+    for run_id, probe_id in dependent_runs.items():
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PROBE_RUN",
+                "warn",
+                subject=run_id,
+                hint=(
+                    f"confirmatory run {run_id} consumed {_probe_target_phrase(run_index[run_id])}"
+                    f" and probe {probe_id} is refuted; the run is invalidated, append-only"
+                ),
+            )
+        )
+
+    dependent_findings: dict[str, str] = {}
+    for finding in facts.entries("finding"):
+        finding_id = _text(finding.get("id"))
+        run_id = _text(finding.get("run"))
+        if finding_id and run_id in dependent_runs:
+            dependent_findings[finding_id] = run_id
+    for finding_id, run_id in dependent_findings.items():
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PROBE_FINDING",
+                "warn",
+                subject=finding_id,
+                hint=(
+                    f"finding {finding_id} derives from run {run_id}, which a refuted"
+                    " probe invalidated; the finding is invalidated with it"
+                ),
+            )
+        )
+
+    dependent_verdicts: dict[str, set[str]] = {}
+    for verdict in facts.entries("verdict"):
+        verdict_id = _text(verdict.get("id"))
+        if not verdict_id:
+            continue
+        hits = [finding_id for finding_id in _ids(verdict.get("findings")) if finding_id in dependent_findings]
+        if hits:
+            dependent_verdicts[verdict_id] = set(hits)
+    for verdict_id, hits in dependent_verdicts.items():
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PROBE_VERDICT",
+                "warn",
+                subject=verdict_id,
+                hint=(
+                    f"verdict {verdict_id} cites {', '.join(sorted(hits))}, invalidated by"
+                    " a refuted probe; the verdict is invalidated, not deleted"
+                ),
+            )
+        )
+    invalidated_claims = {
+        _claim_ref(_verdict_claim(facts, verdict_id))[0]
+        for verdict_id in dependent_verdicts
+    }
+    invalidated_claims.discard("")
+
+    for release in facts.entries("release"):
+        release_id = _text(release.get("id"))
+        if not release_id:
+            continue
+        snapshotted = set(_ids(release.get("manifests"))) & set(dependent_runs)
+        release_claims = {_claim_ref(claim)[0] for claim in _ids(release.get("claims"))}
+        carried = release_claims & invalidated_claims
+        if not snapshotted and not carried:
+            continue
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PROBE_RELEASE",
+                "warn",
+                subject=release_id,
+                hint=(
+                    f"release {release_id} carries evidence a refuted probe invalidated"
+                    f" ({', '.join(sorted(snapshotted | carried))}); retract or supersede"
+                    " it — a published Release is never edited"
+                ),
+            )
+        )
+
+    pin_index = {
+        _text(entry.get("name")): entry
+        for entry in facts.entries("data")
+        if _text(entry.get("name"))
+    }
+    for name in pin_index:
+        if _flag(pin_index[name].get("invalidated")):
+            continue
+        source = _invalidating_ancestor(pin_index, name)
+        if source is None:
+            continue
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PIN_DESCENDANT",
+                "warn",
+                subject=name,
+                hint=(
+                    f"pin {name!r} descends from invalidated ancestor {source!r}; it is"
+                    " invalidated transitively, and the runs consuming it with it"
+                    " (PRD §6.6)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+def _verdict_claim(facts: Facts, verdict_id: str) -> str:
+    """Return the claim reference a Verdict adjudicates."""
+    for verdict in facts.entries("verdict"):
+        if _text(verdict.get("id")) == verdict_id:
+            return _text(verdict.get("claim"))
+    return ""
+
+
+def _probe_target_phrase(run: Mapping[str, Any]) -> str:
+    """Return a short phrase naming what a run consumed, for hints."""
+    parts: list[str] = []
+    pins_consumed = sorted(_run_pins(run))
+    if pins_consumed:
+        parts.append("pin " + ", ".join(pins_consumed))
+    engines = sorted(_run_engines(run))
+    if engines:
+        parts.append("engine " + ", ".join(engines))
+    return "; ".join(parts) if parts else "an unrecorded input"
+
+
+# --- evaluate --------------------------------------------------------------
+
+
+def evaluate(facts: Facts) -> list[Diagnostic]:
+    """Run the eight fail-closed rules and the cascades over ``facts``.
+
+    Pure: no file, no git, no network, no clock. The result is deterministic and
+    sorted errors-first.
+    """
+    diagnostics: list[Diagnostic] = []
+    diagnostics.extend(_rule_pins(facts))
+    diagnostics.extend(_rule_findings(facts))
+    diagnostics.extend(_rule_runs(facts))
+    diagnostics.extend(_rule_claims(facts))
+    diagnostics.extend(_rule_probes(facts))
+    diagnostics.extend(_rule_verdicts(facts))
+    diagnostics.extend(_rule_releases(facts))
+    diagnostics.extend(_rule_reviews(facts))
+    diagnostics.extend(_rule_cascades(facts))
+    return _sorted(diagnostics)
+
+
+# --- doctor ----------------------------------------------------------------
+
+
+def _doctor_files(facts: Facts) -> list[Diagnostic]:
+    """Doctor — unmanaged files, the ``docs/`` boundary and a second README."""
+    diagnostics: list[Diagnostic] = []
+    seen_boundary = False
+    seen_duplicate = False
+    for raw in facts.files:
+        path = _text(raw).replace("\\", "/")
+        if path.startswith("./"):
+            path = path[2:]
+        if not path:
+            continue
+        if path.startswith(BOUNDARY_PREFIXES):
+            if not seen_boundary:
+                diagnostics.append(
+                    Diagnostic(
+                        "DOCTOR.BOUNDARY",
+                        "warn",
+                        subject=path.split("/", 1)[0] + "/",
+                        hint=(
+                            "a research repository is not a david workspace: PRD §2.3"
+                            " forbids a docs/ or .david/ directory; prose belongs in notes/"
+                        ),
+                    )
+                )
+                seen_boundary = True
+            continue
+        if path.lower().endswith("readme.md") and path.lower().startswith("notes/"):
+            if not seen_duplicate:
+                diagnostics.append(
+                    Diagnostic(
+                        "README.DUPLICATE",
+                        "warn",
+                        subject=path,
+                        hint=(
+                            "the root README.md is the only front page (PRD §7); notes/"
+                            " holds prose, and a second README reads as a second front page"
+                        ),
+                    )
+                )
+                seen_duplicate = True
+        if path in MANAGED_ROOT_FILES or path.startswith(MANAGED_PREFIXES):
+            continue
+        diagnostics.append(
+            Diagnostic(
+                "DOCTOR.UNMANAGED",
+                "warn",
+                subject=path,
+                hint=(
+                    "this file is not part of a julian repository (PRD §8): manifest,"
+                    " README.md, notes/, data/, runs/, releases/ and deps/ are managed;"
+                    " move it under notes/ or remove it"
+                ),
+            )
+        )
+    return diagnostics
+
+
+def _doctor_template(facts: Facts) -> list[Diagnostic]:
+    """Doctor — the manifest template is not the hermetic res-v3 one."""
+    template = _text(facts.manifest.get("template"))
+    if template == TEMPLATE_VERSION:
+        return []
+    return [
+        Diagnostic(
+            "DOCTOR.TEMPLATE",
+            "warn",
+            subject=template or "template",
+            hint=(
+                f"manifest template is {template or 'unset'!r}, expected"
+                f" {TEMPLATE_VERSION!r}; a scaffold pins its template (AGENTS.md)"
+            ),
+        )
+    ]
+
+
+def _doctor_stale_runs(facts: Facts) -> list[Diagnostic]:
+    """Doctor — a run still ``recorded`` more than 24 h after it was written."""
+    now = facts.now or _dt.datetime.now(_dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_dt.timezone.utc)
+    diagnostics: list[Diagnostic] = []
+    for run_id, run in sorted(_run_index(facts).items()):
+        if _text(run.get("state")) != "recorded":
+            continue
+        moment = _parse_moment(run.get("recorded"))
+        if moment is None:
+            continue
+        age = now - moment
+        if age > _dt.timedelta(hours=STALE_AFTER_HOURS):
+            diagnostics.append(
+                Diagnostic(
+                    "RUN.STALE",
+                    "warn",
+                    subject=run_id,
+                    hint=(
+                        f"run {run_id} is still recorded {age.total_seconds() / 3600:.1f} h"
+                        " after it was written; record the outcome or attach the"
+                        " verification run"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+def _handover_diagnostics(facts: Facts, severity: str) -> list[Diagnostic]:
+    """Return the Handover freshness diagnostic at ``severity``, if any.
+
+    A Handover is current when it was updated after the newest run and its
+    ``fresh_against`` names the latest Release (PRD §6.3, §8). Mid-study this is
+    a warning; a Release or retirement gate makes it an error (decision 17).
+    """
+    handover = facts.handover
+    if handover is None:
+        value = facts.manifest.get("handover")
+        handover = value if hasattr(value, "get") else None
+    table = handover if handover is not None else {}
+
+    releases = [
+        (_parse_moment(release.get("at")), _text(release.get("id")))
+        for release in facts.entries("release")
+        if _text(release.get("id"))
+    ]
+    latest_release = ""
+    latest_moment: _dt.datetime | None = None
+    for moment, release_id in releases:
+        if moment is not None and (latest_moment is None or moment >= latest_moment):
+            latest_moment = moment
+            latest_release = release_id
+
+    newest_run: _dt.datetime | None = None
+    newest_id = ""
+    for run_id, run in _run_index(facts).items():
+        moment = _parse_moment(run.get("recorded"))
+        if moment is not None and (newest_run is None or moment > newest_run):
+            newest_run = moment
+            newest_id = run_id
+
+    reasons: list[str] = []
+    if handover is None:
+        if newest_run is not None or latest_release:
+            reasons.append("no [handover] table: the state document is not registered")
+    else:
+        fresh_against = _text(table.get("fresh_against"))
+        if latest_release and fresh_against != latest_release:
+            reasons.append(
+                f"fresh_against is {fresh_against or 'unset'!r}, the latest Release"
+                f" is {latest_release!r}"
+            )
+        updated = _parse_moment(table.get("updated"))
+        if updated is None:
+            reasons.append(f"updated {_text(table.get('updated')) or 'unset'!r} is not an ISO date")
+        elif newest_run is not None and updated < newest_run:
+            reasons.append(
+                f"updated {_text(table.get('updated'))} predates the newest run"
+                f" {newest_id} ({newest_run.isoformat()})"
+            )
+    if not reasons:
+        return []
+    subject = _text(table.get("document")) if handover is not None else "handover"
+    return [
+        Diagnostic(
+            "DOC.HANDOVER_STALE",
+            severity,
+            subject=subject,
+            hint="; ".join(reasons) + ". Refresh notes/HANDOVER.md and record it (PRD §6.3).",
+        )
+    ]
+
+
+def _doctor_handover(facts: Facts) -> list[Diagnostic]:
+    """Doctor — the state document is stale."""
+    return _handover_diagnostics(facts, "warn")
+
+
+def _doctor_duplicates(facts: Facts) -> list[Diagnostic]:
+    """Doctor — an id declared twice (a run mirror is not a duplicate)."""
+    diagnostics: list[Diagnostic] = []
+    for kind, key in (
+        ("claim", "id"),
+        ("probe", "id"),
+        ("data", "name"),
+        ("finding", "id"),
+        ("verdict", "id"),
+        ("review", "id"),
+        ("document", "id"),
+        ("release", "id"),
+    ):
+        seen: dict[str, None] = {}
+        for entry in facts.entries(kind):
+            identifier = _text(entry.get(key))
+            if not identifier:
+                continue
+            if identifier in seen:
+                diagnostics.append(
+                    Diagnostic(
+                        "DOCTOR.DUPLICATE",
+                        "warn",
+                        subject=identifier,
+                        hint=(
+                            f"{kind} id {identifier!r} is declared more than once; ids are"
+                            " the repository's identity and cannot be shared"
+                        ),
+                    )
+                )
+            seen.setdefault(identifier, None)
+    run_ids = [_text(entry.get("id")) for entry in facts.entries("run")]
+    declared = [run_id for run_id in run_ids if run_id]
+    if len(declared) != len(set(declared)):
+        for run_id in sorted(set(declared)):
+            if declared.count(run_id) > 1:
+                diagnostics.append(
+                    Diagnostic(
+                        "DOCTOR.DUPLICATE",
+                        "warn",
+                        subject=run_id,
+                        hint=(
+                            f"run id {run_id!r} is declared more than once in [[run]];"
+                            " the mirror and runs/<id>/ name the same run, a second"
+                            " [[run]] entry does not"
+                        ),
+                    )
+                )
+    return diagnostics
+
+
+def _doctor_single_copy(facts: Facts) -> list[Diagnostic]:
+    """Doctor — a pin with no replicated copy is one disk failure from gone."""
+    diagnostics: list[Diagnostic] = []
+    for entry in facts.entries("data"):
+        name = _text(entry.get("name"))
+        if not name:
+            continue
+        if _flag(entry.get("replicated")) and _text(entry.get("remote")):
+            continue
+        diagnostics.append(
+            Diagnostic(
+                "DOCTOR.SINGLE_COPY",
+                "warn",
+                subject=name,
+                hint=(
+                    f"pin {name!r} is single-copy (replicated/remote unset); retirement"
+                    " cannot rely on it and a lost disk loses the capture (PRD §10)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+def doctor(facts: Facts) -> list[Diagnostic]:
+    """Everything :func:`evaluate` reports plus the doctor-only checks.
+
+    All doctor-only checks are warnings (PRD §5.4: warnings never fail a build).
+    ``facts.files`` must be a repository-relative listing for the file checks; an
+    empty listing skips them rather than inventing a verdict.
+    """
+    diagnostics = list(evaluate(facts))
+    diagnostics.extend(_doctor_files(facts))
+    diagnostics.extend(_doctor_template(facts))
+    diagnostics.extend(_doctor_stale_runs(facts))
+    diagnostics.extend(_doctor_handover(facts))
+    diagnostics.extend(_doctor_duplicates(facts))
+    diagnostics.extend(_doctor_single_copy(facts))
+    return _sorted(diagnostics)
+
+
+# --- the one I/O boundary --------------------------------------------------
+
+
+def _read_text(path: Path) -> str:
+    """Read ``path`` as UTF-8, or return ``""`` when it is absent/unreadable."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _parse_moment(value: Any) -> _dt.datetime | None:
+    """Parse an ISO date/timestamp into an aware UTC datetime, or ``None``."""
+    text = _text(value)
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        moment = _dt.datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=_dt.timezone.utc)
+    return moment.astimezone(_dt.timezone.utc)
+
+
+def _load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any] | None:
+    """Find and parse a Claim's protocol file under ``notes/``.
+
+    The schema records the protocol *digest*, not its body, so the body lives in
+    ``notes/``. The convention is ``protocol-<claim>-rev<rev>.json``; a draft
+    has no revision and may use ``protocol-<claim>-<label>.json`` when exactly
+    one such file exists. No file means the digest cannot be re-derived, and no
+    drift is claimed.
+    """
+    notes = base / "notes"
+    slug = claim_id.lower()
+    candidates: list[Path] = []
+    if revision not in (None, ""):
+        exact = notes / f"protocol-{slug}-rev{revision}.json"
+        if exact.is_file():
+            candidates = [exact]
+    if not candidates:
+        try:
+            candidates = sorted(notes.glob(f"protocol-{slug}-*.json"))
+        except OSError:
+            candidates = []
+    if len(candidates) != 1:
+        return None
+    try:
+        value = json.loads(candidates[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, Mapping) else None
+
+
+def _list_files(base: Path) -> tuple[str, ...]:
+    """Return the repository-relative file listing ``doctor`` reads."""
+    found: list[str] = []
+    try:
+        for path in base.rglob("*"):
+            relative = path.relative_to(base)
+            if any(part in (".git", "__pycache__", ".pytest_cache") for part in relative.parts):
+                continue
+            if path.is_file():
+                found.append(relative.as_posix())
+    except OSError:
+        return ()
+    return tuple(sorted(found))
+
+
+def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
+    """Load a repository into :class:`Facts`; the module's only I/O.
+
+    The manifest is parsed with :mod:`julian.manifest` and shape-checked; run
+    manifests are indexed by :mod:`julian.runs`; pins are re-hashed locally and
+    dependencies compared to their recorded snapshots; the protocol bodies are
+    read from ``notes/``. A missing manifest returns ``(None, diagnostics)``.
+    Nothing here decides a rule: :func:`evaluate` does.
+    """
+    base = Path(root).resolve()
+    document, diagnostics = manifest.load(base / MANIFEST_NAME)
+    if document is None:
+        return None, diagnostics
+    diagnostics.extend(manifest.validate_shape(document))
+    plain = _plain(document)
+
+    run_documents, run_problems = runs.index(base)
+    diagnostics.extend(run_problems)
+
+    probe_states: dict[str, str] = {}
+    for entry in _entries(plain, "probe"):
+        probe_id = _text(entry.get("id"))
+        if probe_id:
+            probe_states[probe_id] = _text(entry.get("state"))
+
+    pin_checks: dict[str, str] = {}
+    for entry in _entries(plain, "data"):
+        name = _text(entry.get("name"))
+        if not name:
+            continue
+        if not (entry.get("path") or entry.get("paths")):
+            pin_checks[name] = PIN_UNVERIFIABLE
+            continue
+        problems = pins.verify(base, name, remote=False)
+        if any(problem.code == "PIN.MISMATCH" for problem in problems):
+            pin_checks[name] = PIN_MISMATCH
+        elif any(problem.code in ("PIN.MISSING", "PIN.UNREADABLE") for problem in problems):
+            pin_checks[name] = PIN_MISSING
+        elif any(problem.code == "PIN.UNVERIFIABLE" for problem in problems):
+            pin_checks[name] = PIN_UNVERIFIABLE
+        else:
+            pin_checks[name] = PIN_MATCH
+
+    dependency_checks: dict[str, str] = {}
+    for entry in _entries(plain, "requires"):
+        subject = _dependency_subject(entry)
+        snapshot = _text(entry.get("snapshot"))
+        if not snapshot:
+            continue
+        problems = hashing.verify_file(base / snapshot, _text(entry.get("sha256")))
+        if any(problem.code == "PIN.MISMATCH" for problem in problems):
+            dependency_checks[subject] = PIN_MISMATCH
+        elif any(problem.code == "PIN.MISSING" for problem in problems):
+            dependency_checks[subject] = PIN_MISSING
+        else:
+            dependency_checks[subject] = PIN_MATCH
+
+    protocols: dict[str, Mapping[str, Any]] = {}
+    for entry in _entries(plain, "claim"):
+        claim_id = _text(entry.get("id"))
+        if not claim_id:
+            continue
+        protocol = _load_protocol(base, claim_id, entry.get("rev"))
+        if protocol is not None:
+            protocols[claim_id] = protocol
+
+    manifest_digests: dict[str, str] = {}
+    run_ids = set(run_documents)
+    run_ids |= {_text(entry.get("id")) for entry in _entries(plain, "run")}
+    for run_id in sorted(run_id for run_id in run_ids if run_id):
+        digest, _ = hashing.sha256_file(base / runs.RUNS_DIR / run_id / runs.RUN_MANIFEST)
+        if digest:
+            manifest_digests[run_id] = digest
+
+    facts = Facts(
+        manifest=plain,
+        runs={key: _plain(value) for key, value in run_documents.items()},
+        probe_states=probe_states,
+        pin_checks=pin_checks,
+        dependency_checks=dependency_checks,
+        protocols=protocols,
+        readme=_read_text(base / "README.md"),
+        handover=plain.get("handover"),
+        manifest_digests=manifest_digests,
+        output_durability={},
+        files=_list_files(base),
+        now=None,
+    )
+    return facts, diagnostics
+
+
+def check(root: str | Path) -> list[Diagnostic]:
+    """Check a repository: manifest integrity, the eight rules and the README.
+
+    Read-only and offline (PRD §9). The README contract is :mod:`julian.readme`;
+    the evidence rules are :func:`evaluate`. Exit-2-worthy diagnostics are the
+    errors; warnings never fail.
+    """
+    facts, diagnostics = load_facts(root)
+    if facts is None:
+        return _sorted(diagnostics)
+    diagnostics = list(diagnostics)
+    diagnostics.extend(evaluate(facts))
+    thesis = _text(facts.manifest.get("thesis"))
+    claims = facts.entries("claim")
+    verdicts = facts.entries("verdict")
+    findings = facts.entries("finding")
+    diagnostics.extend(readme.stage_check(facts.readme, thesis, claims, verdicts, findings))
+    diagnostics.extend(readme.results_citations(facts.readme, verdicts)[1])
+    diagnostics.extend(readme.abstract_rewritten(facts.readme, thesis))
+    return _sorted(diagnostics)
+
+
+def gate(facts: Facts, transition: str) -> list[Diagnostic]:
+    """Return the diagnostics that block ``transition``; read-only.
+
+    ``transition`` is one of :data:`TRANSITIONS`. The gate reuses
+    :func:`evaluate`, so it can print a verdict for a transition without
+    performing it: ``freeze`` is blocked by a Claim rule or a blocking Review,
+    ``verify`` by a run, claim, probe or finding rule, and ``release``/``retire``
+    by those plus pins, verdicts, release durability and a stale Handover. Only
+    errors block; warnings are advice (PRD §5.4, §9).
+    """
+    if transition not in TRANSITIONS:
+        raise ValueError(
+            f"unknown transition {transition!r}; expected one of {', '.join(TRANSITIONS)}"
+        )
+    prefixes = _TRANSITION_CODES[transition]
+    blocking = [
+        diagnostic
+        for diagnostic in evaluate(facts)
+        if diagnostic.is_error and diagnostic.code.startswith(prefixes)
+    ]
+    if transition in ("release", "retire"):
+        blocking.extend(_handover_diagnostics(facts, "error"))
+    return _sorted(blocking)
