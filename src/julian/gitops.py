@@ -6,6 +6,7 @@ julian never touches a remote (PRD §2.2). Every function here shells out to the
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -99,6 +100,47 @@ def commit(root: Path, message: str) -> str:
 def tag_exists(root: Path, tag: str) -> bool:
     done = _run(root, "rev-parse", "--verify", f"refs/tags/{tag}")
     return done.returncode == 0
+
+
+def commit_paths(root: Path, paths: list[str], message: str) -> Diagnostic | None:
+    """Stage ``paths`` and commit them; ``None`` on success.
+
+    ``freeze`` needs the frozen body inside a commit before the anchor tag is
+    created. Identity comes from the environment when set and falls back to the
+    fixed identity ``initial_commit`` uses, so a research repo with no
+    ``user.email`` configured still freezes instead of failing on identity.
+    """
+    name = os.environ.get("GIT_AUTHOR_NAME") or os.environ.get("USER") or "julian"
+    email = os.environ.get("GIT_AUTHOR_EMAIL") or "julian@localhost"
+    added = _run(root, "add", "--", *paths)
+    if added.returncode != 0:
+        return Diagnostic(
+            "GIT.ADD_FAILED",
+            "error",
+            subject=paths[0] if paths else "",
+            hint=(added.stderr or added.stdout or "git add failed").strip()[:200],
+        )
+    done = _run(
+        root,
+        "-c",
+        f"user.name={name}",
+        "-c",
+        f"user.email={email}",
+        "commit",
+        "-m",
+        message,
+        "--",
+        *paths,
+    )
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or "").strip().splitlines()
+        return Diagnostic(
+            "GIT.COMMIT_FAILED",
+            "error",
+            subject=paths[0] if paths else "",
+            hint=(detail[-1] if detail else f"git commit exited {done.returncode}")[:200],
+        )
+    return None
 
 
 def create_tag(root: Path, tag: str, target: str = "HEAD") -> Diagnostic | None:

@@ -20,6 +20,7 @@ Properties the tests hold down, because they are the contracts of the card:
 from __future__ import annotations
 
 import json
+import tomllib
 import pathlib
 import shutil
 import subprocess
@@ -268,6 +269,13 @@ def test_freezing_a_draft_writes_the_lock_and_creates_the_tag(
         entry["statement"], entry["falsifier"], entry["decision"], protocol_digest
     )
     assert _git(root, "tag", "--list").splitlines() == ["freeze/res-001/C2/rev1"]
+    # The anchor must point at a commit that CONTAINS the frozen body: a tag on
+    # the pre-freeze HEAD would anchor a tree where the claim is still a draft.
+    anchored = _git(root, "show", "freeze/res-001/C2/rev1:RESEARCH.toml")
+    committed = tomllib.loads(anchored)
+    entry_at_tag = [c for c in committed["claim"] if c["id"] == "C2"][0]
+    assert entry_at_tag["state"] == "frozen"
+    assert entry_at_tag["anchor"] == "tag:freeze/res-001/C2/rev1"
     # The comment above the draft survives the rewrite.
     text = (root / "RESEARCH.toml").read_text(encoding="utf-8")
     assert "# A draft has no freeze anchor yet" in text
@@ -354,16 +362,35 @@ def test_confirming_a_declared_probe_records_it(tmp_path: pathlib.Path) -> None:
     assert _probe(root, "P9")["state"] == "confirmed"
 
 
-def test_confirm_then_refute_is_immutable(tmp_path: pathlib.Path) -> None:
+def test_a_confirmed_probe_can_be_refuted_later(tmp_path: pathlib.Path) -> None:
+    """Superseding a confirmation is the whole point of the cascade.
+
+    A probe confirmed today can be refuted by a better measurement tomorrow; the
+    runs that trusted it are then invalidated append-only. Blocking this would
+    make a wrong apparatus assumption permanent — the exact failure the Probe
+    object exists to prevent. What stays immutable is a REFUTED probe, and a
+    recorded result is never silently rewritten.
+    """
+    root = _copy(tmp_path)
+    _add_probe(root, "P9", "thesis")
+    assert claims.probe_confirm(root, "P9", "row counts match", EVIDENCE) == []
+
+    diagnostics = claims.probe_refute(root, "P9", "a later recount disagrees", EVIDENCE)
+
+    assert _codes(diagnostics) == []
+    assert _probe(root, "P9")["state"] == "refuted"
+    assert _probe(root, "P9")["result"] == "a later recount disagrees"
+
+
+def test_confirming_twice_is_immutable(tmp_path: pathlib.Path) -> None:
     root = _copy(tmp_path)
     _add_probe(root, "P9", "thesis")
     assert claims.probe_confirm(root, "P9", "row counts match", EVIDENCE) == []
     before = _manifest_bytes(root)
 
-    diagnostics = claims.probe_refute(root, "P9", "a later recount disagrees", EVIDENCE)
+    diagnostics = claims.probe_confirm(root, "P9", "row counts match again", EVIDENCE)
 
     assert _codes(diagnostics) == ["PROBE.IMMUTABLE"]
-    assert diagnostics[0].subject == "P9"
     assert _manifest_bytes(root) == before
 
 

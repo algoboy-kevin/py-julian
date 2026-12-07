@@ -339,16 +339,38 @@ def freeze(
         ]
 
     tag = anchor_tag(repository_id, claim_id, rev)
-    problem = gitops.create_tag(base, tag)
-    if problem is not None:
-        return [problem]
+    # Refuse BEFORE writing: an existing anchor means this revision was frozen
+    # elsewhere (another clone, another writer), and writing first would leave a
+    # frozen claim pointing at an anchor that belongs to different bytes.
+    if gitops.tag_exists(base, tag):
+        return [
+            Diagnostic(
+                "GIT.TAG_EXISTS",
+                "error",
+                subject=tag,
+                hint=(
+                    f"anchor {tag} already exists; a freeze anchor is append-only "
+                    "and is never moved, so this revision was frozen before"
+                ),
+            )
+        ]
 
     entry["state"] = "frozen"
     entry["protocol"] = protocol_hash
     entry["sha256"] = fingerprint
     entry["anchor"] = f"tag:{tag}"
     manifest.dump(doc, _manifest_path(base))
-    return []
+    # Order matters (PRD §9: require the fields, commit, then write the anchor).
+    # An anchor must point at a commit that CONTAINS the frozen body; tagging the
+    # pre-freeze HEAD would anchor the tree from before the freeze and prove
+    # nothing about the claim.
+    problem = gitops.commit_paths(
+        base, [MANIFEST_NAME], f"freeze: {ref} ({fingerprint[:12]})"
+    )
+    if problem is not None:
+        return [problem]
+    problem = gitops.create_tag(base, tag)
+    return [] if problem is None else [problem]
 
 
 # --- probes ----------------------------------------------------------------
@@ -429,7 +451,12 @@ def _record(
         )
 
     state = _text(entry, "state")
-    if state != DECLARED:
+    # A confirmed probe MAY later be refuted: that is how an apparatus assumption
+    # found to be wrong retracts the runs it gated, which is what the cascade is
+    # for. What may never happen is the reverse — a refuted probe returning to
+    # confirmed — or a recorded result being silently replaced.
+    allowed = (DECLARED,) if target_state == "confirmed" else (DECLARED, "confirmed")
+    if state not in allowed:
         if state in ("confirmed", "refuted"):
             return (
                 [
@@ -438,8 +465,9 @@ def _record(
                         "error",
                         subject=probe_id,
                         hint=(
-                            f"probe {probe_id} is already {state}; a recorded probe "
-                            "result is append-only and cannot be replaced"
+                            f"probe {probe_id} is already {state}; a refuted probe is "
+                            "terminal and a confirmed one may only be refuted, never "
+                            "re-confirmed or rewritten"
                         ),
                     )
                 ],
