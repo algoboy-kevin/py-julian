@@ -36,11 +36,6 @@ NOTES = Path(__file__).resolve().parent.parent / "notes" / "use-cases.md"
 GIT = shutil.which("git")
 
 #: The cards the closed surface names for the verbs that are still stubs.
-CARDS = {
-    "release": "t_ba46b0e7",
-    "retire": "t_ba46b0e7",
-    "reopen": "t_ba46b0e7",
-}
 
 #: Identity for the two scenarios that need a real local git repository.
 GIT_IDENTITY = {
