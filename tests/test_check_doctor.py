@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -265,19 +266,40 @@ def _verification_run(root: Path, run_id: str) -> Path:
     return target
 
 
+def _indexed_verification_run(repo: Path, run_id: str) -> Path:
+    """A verification run that is on disk AND indexed, which is the flow.
+
+    ``run verify`` records a LINK in the index, so the run has to be in the index
+    first: run.py writes runs/<id>/manifest.toml, ``run record`` mirrors it, and
+    only then can a link be established.
+    """
+    target = _verification_run(repo, run_id)
+    recorded = _run("run", "record", run_id)
+    assert recorded.exit_code == 0, recorded.output
+    return target
+
+
 def test_run_verify_links_a_verification_run_to_its_confirmatory_source(repo: Path) -> None:
-    manifest = _verification_run(repo, "R_VER_2")
+    path = _indexed_verification_run(repo, "R_VER_2")
+    record_before = path.read_bytes()
 
     linked = _run("run", "verify", "R_VER_2", "--verifies", "R_CONF_1")
 
     assert linked.exit_code == 0, linked.output
     assert "R_VER_2 verifies R_CONF_1" in linked.output
-    assert 'verifies = "R_CONF_1"' in manifest.read_text(encoding="utf-8")
+    # A run manifest is the immutable record: linking must not rewrite it, or a
+    # Release that recorded its digest would report MANIFEST_DRIFT for a link.
+    assert path.read_bytes() == record_before
+    research = tomllib.loads((repo / "RESEARCH.toml").read_text(encoding="utf-8"))
+    runs = {entry["id"]: entry for entry in research.get("run", [])}
+    assert runs["R_VER_2"]["verifies"] == "R_CONF_1"
+    # A clean verification run promotes the confirmatory run it re-ran.
+    assert runs["R_CONF_1"]["state"] == "verified"
     assert _run("check").exit_code == 0
 
 
 def test_run_verify_refuses_a_self_reference(repo: Path) -> None:
-    _verification_run(repo, "R_VER_2")
+    _indexed_verification_run(repo, "R_VER_2")
 
     result = _run("run", "verify", "R_VER_2", "--verifies", "R_VER_2")
 
@@ -286,15 +308,27 @@ def test_run_verify_refuses_a_self_reference(repo: Path) -> None:
 
 
 def test_run_verify_refuses_a_second_link(repo: Path) -> None:
-    manifest = _verification_run(repo, "R_VER_2")
+    path = _indexed_verification_run(repo, "R_VER_2")
     assert _run("run", "verify", "R_VER_2", "--verifies", "R_CONF_1").exit_code == 0
+    record_after_first = path.read_bytes()
     _add_run(repo, "R_CONF_2", source="R_CONF_1")
 
     second = _run("run", "verify", "R_VER_2", "--verifies", "R_CONF_2")
 
     assert second.exit_code == 2
     assert "RUN.VERIFIES R_VER_2:" in second.output
-    assert 'verifies = "R_CONF_1"' in manifest.read_text(encoding="utf-8")
+    assert path.read_bytes() == record_after_first
+
+
+def test_run_verify_requires_an_indexed_run(repo: Path) -> None:
+    """Linking to a run that was never recorded is refused, naming the reason."""
+    _verification_run(repo, "R_VER_2")
+
+    result = _run("run", "verify", "R_VER_2", "--verifies", "R_CONF_1")
+
+    assert result.exit_code == 2
+    assert "RUN.UNKNOWN R_VER_2:" in result.output
+    assert "julian run record" in result.output
 
 
 def test_run_verify_requires_a_verification_run_and_a_confirmatory_source(

@@ -702,6 +702,12 @@ def _run_manifest_target(root, run_dir: str | None):
         candidate = Path(root) / candidate
     if candidate.is_dir():
         return candidate / runs.RUN_MANIFEST
+    # A bare run id is accepted as well as a path: the verb reads
+    # `julian run record R_CONF_1` far more often than a directory.
+    if not candidate.exists():
+        by_id = Path(root) / "runs" / run_dir / runs.RUN_MANIFEST
+        if by_id.is_file():
+            return by_id
     return candidate
 
 
@@ -999,24 +1005,71 @@ def run_verify(run_id: str, source: str) -> None:
         click.echo(f"{run_id} already verifies {wanted}")
         return
 
-    writable, problems = manifest.load(target)
-    if writable is None:
+    # A run manifest is the immutable record (PRD §6.2, §8): this verb must not
+    # rewrite it, or a Release that recorded its digest would report drift the
+    # moment somebody linked a re-run. The LINK lives in the index, and the
+    # lifecycle step it performs is on the SOURCE run: a clean verification run
+    # moves a confirmatory run from recorded to verified (PRD §6.3).
+    research, problems = manifest.load(root / "RESEARCH.toml")
+    if research is None:
         _print_diagnostics(problems)
         raise SystemExit(2)
-    manifest.set_value(writable, "verifies", wanted)
-    manifest.dump(writable, target)
 
-    research, problems = manifest.load(root / "RESEARCH.toml")
-    if research is not None:
-        entries = research.get("run")
-        if hasattr(entries, "__iter__"):
-            for entry in entries:
-                if str(entry.get("id") or "").strip() == run_id:
-                    entry["verifies"] = wanted
-                    manifest.dump(research, root / "RESEARCH.toml")
-                    break
+    entries = research.get("run")
+    linked = False
+    promoted = ""
+    indexed_link = ""
+    if hasattr(entries, "__iter__"):
+        for entry in entries:
+            if str(entry.get("id") or "").strip() == run_id:
+                indexed_link = str(entry.get("verifies") or "").strip()
+    # The index can already carry the link (a previous call, or a hand edit); it
+    # is as authoritative as the record for "this verification run is spoken for".
+    if indexed_link and indexed_link != wanted:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.VERIFIES",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"runs/{run_id} already verifies {indexed_link}; a "
+                        "verification run binds to exactly one source run"
+                    ),
+                )
+            ]
+        )
+        raise SystemExit(2)
+    if hasattr(entries, "__iter__"):
+        for entry in entries:
+            entry_id = str(entry.get("id") or "").strip()
+            if entry_id == run_id:
+                entry["verifies"] = wanted
+                linked = True
+            elif entry_id == wanted:
+                if str(entry.get("state") or "").strip() == "recorded":
+                    entry["state"] = "verified"
+                    promoted = wanted
+    if not linked:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.UNKNOWN",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"runs/{run_id} exists but has no [[run]] entry in "
+                        "RESEARCH.toml; run `julian run record` first"
+                    ),
+                )
+            ]
+        )
+        raise SystemExit(2)
+    manifest.dump(research, root / "RESEARCH.toml")
 
     click.echo(f"{run_id} verifies {wanted}")
+    if promoted:
+        click.echo(f"{promoted} is now verified")
 
 
 def _diagnostics_payload(diagnostics, **extra) -> dict:
