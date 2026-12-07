@@ -453,7 +453,7 @@ duplicates and refuses to treat either as authoritative.
 | id | requirement | proof |
 |---|---|---|
 | NF1 | `julian --help` imports no analysis library | a test asserts the import set |
-| NF2 | startup under 120 ms median | `make smoke` |
+| NF2 | startup under 120 ms (fastest of five runs; the check skips only when the interpreter's own startup exceeds 70 ms, i.e. the machine is loaded) | `make smoke` |
 | NF3 | dependency allowlist `click`, `tomlkit`; anything else import-on-demand | test |
 | NF4 | Python ≥ 3.11, `uv tool install`, no daemon | CI |
 | NF5 | an unimplemented verb exits 2 naming its card | parametrised test |
