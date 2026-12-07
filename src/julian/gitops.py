@@ -9,6 +9,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from julian.model import Diagnostic
+
 __all__ = [
     "GitError",
     "available",
@@ -17,6 +19,7 @@ __all__ = [
     "init_repo",
     "commit",
     "tag_exists",
+    "create_tag",
 ]
 
 
@@ -96,3 +99,34 @@ def commit(root: Path, message: str) -> str:
 def tag_exists(root: Path, tag: str) -> bool:
     done = _run(root, "rev-parse", "--verify", f"refs/tags/{tag}")
     return done.returncode == 0
+
+
+def create_tag(root: Path, tag: str, target: str = "HEAD") -> Diagnostic | None:
+    """Create one lightweight tag at ``target``; ``None`` on success.
+
+    Returns a :class:`julian.model.Diagnostic` instead of raising, because a tag
+    that already exists is a *finding about the anchor*, not a crash: freeze
+    anchors are append-only, so this function never passes ``-f`` and never moves
+    an existing tag. The caller reports the finding and leaves the manifest
+    untouched. ``GIT.TAG_EXISTS`` names the existing anchor; ``GIT.TAG_FAILED``
+    covers a missing repository, an unknown target or a git binary that cannot
+    create tags (for example a bare repo with no commit yet).
+    """
+    if tag_exists(root, tag):
+        return Diagnostic(
+            "GIT.TAG_EXISTS",
+            "error",
+            subject=tag,
+            hint=f"anchor {tag} already exists; a freeze anchor is append-only and is never moved",
+        )
+    done = _run(root, "tag", tag, target)
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or "").strip().splitlines()
+        reason = detail[-1] if detail else f"exit {done.returncode}"
+        return Diagnostic(
+            "GIT.TAG_FAILED",
+            "error",
+            subject=tag,
+            hint=f"git could not create anchor {tag} at {target}: {reason}",
+        )
+    return None
