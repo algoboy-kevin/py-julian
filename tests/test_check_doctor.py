@@ -368,7 +368,11 @@ def test_each_wired_verb_answers_with_its_documented_code(
 
 
 def test_an_unwired_verb_keeps_its_card_message(repo: Path) -> None:
-    result = _run("catalog")
+    # `catalog` used to be the example here; it is wired now (F11), so the
+    # still-unwired `attach` carries the assertion. When attach lands, point
+    # this at the next stub rather than deleting it: the fail-closed surface is
+    # what the test is for.
+    result = _run("attach")
 
     assert result.exit_code == 2
-    assert _stderr(result) == "catalog is not implemented yet: see card t_402b1456\n"
+    assert _stderr(result) == "attach is not implemented yet: see card t_7afd0b7f\n"
