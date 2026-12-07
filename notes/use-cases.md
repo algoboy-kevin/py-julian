@@ -143,7 +143,7 @@ after adjudication (C5) is allowed but its propagation is unspecified until impl
 | J4 | a Data section exists while no pin does | refused: a section may not precede its evidence | `check` | settled (§7) | open — no rule ties a README Data section to a recorded pin |
 | J5 | the README is edited after the Release that published it | the Release carries the README digest; the difference is detectable | `check` | settled (§7, NF7) | open — the Release records readme_sha256 but no rule compares it |
 | J6 | a researcher wants to keep a long narrative in the README | narrative belongs in a Document; the front page keeps its section contract | `doctor` | settled | open — doctor has no README-length rule |
-| J7 | the repository is `--host hf` and has no GitHub topics | the dataset card carries the metadata instead; the same tags are required | `attach` | settled (§2.1) | covered (stub) — tests/test_use_cases_matrix.py::test_use_case[J7]; attach names t_7afd0b7f |
+| J7 | the repository is `--host hf` and has no GitHub topics | the dataset card carries the metadata instead; the same tags are required | `attach` | settled (§2.1) | covered — tests/test_use_cases_matrix.py::test_use_case[J7] |
 
 ## K. Beginning, transport and scope
 

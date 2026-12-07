@@ -367,12 +367,31 @@ def test_each_wired_verb_answers_with_its_documented_code(
     assert "is not implemented yet" not in result.output
 
 
-def test_an_unwired_verb_keeps_its_card_message(repo: Path) -> None:
-    # `catalog` used to be the example here; it is wired now (F11), so the
-    # still-unwired `attach` carries the assertion. When attach lands, point
-    # this at the next stub rather than deleting it: the fail-closed surface is
-    # what the test is for.
-    result = _run("attach")
-
-    assert result.exit_code == 2
-    assert _stderr(result) == "attach is not implemented yet: see card t_7afd0b7f\n"
+def test_the_closed_surface_never_prints_a_stub_message(repo: Path) -> None:
+    """Every verb answers with its documented code; none claims to be unwired."""
+    surface = (
+        ("init", "--help"),
+        ("new", "claim", "--help"),
+        ("freeze", "--help"),
+        ("probe", "--help"),
+        ("probe", "confirm", "--help"),
+        ("pin", "--help"),
+        ("pin", "add", "--help"),
+        ("run", "--help"),
+        ("run", "record", "--help"),
+        ("check", "--help"),
+        ("doctor", "--help"),
+        ("gate", "freeze", "--help"),
+        ("release", "--help"),
+        ("retire", "--help"),
+        ("reopen", "--help"),
+        ("catalog", "--help"),
+        ("attach", "--help"),
+        ("alias", "--help"),
+        ("version", "--help"),
+        ("sync",),
+    )
+    for argv in surface:
+        result = _run(*argv)
+        assert result.exit_code in (0, 2), (argv, result.output)
+        assert "is not implemented yet" not in result.output, argv

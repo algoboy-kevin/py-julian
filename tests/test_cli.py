@@ -45,17 +45,18 @@ VERBS = (
 #: ``tests/test_release_retire.py``; ``catalog``, ``adopt`` and ``alias`` are
 #: implemented (W8) and are tested in ``tests/test_catalog_adopt.py``.
 #:
-#: Only ``attach`` remains a stub (card ``t_7afd0b7f``). Removed rows from
+#: No verb remains a stub: ``attach`` is wired (T13). Removed rows from
 #: ``STUBS`` and ``CARDS`` below are offset here so line 185 stays pinned.
 #: R10.2's evidence quotes the assertion inside
-#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number: keep this
-#: block and ``STUBS`` the same length, or move that pointer in the same edit.
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number.
+#: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
+#: empty table and this offset stay so the pointer does not move when the
+#: next stub lands. The rows removed above are ``attach`` only.
 #:
 #:
 #:
-STUBS = (
-    (("attach",), "attach"),
-)
+#:
+STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
 CARDS = {
@@ -63,7 +64,6 @@ CARDS = {
     "check": "t_1c12cb0a",
     "doctor": "t_1c12cb0a",
     "gate": "t_1c12cb0a",
-    "attach": "t_7afd0b7f",
 }
 
 #: The group sub-commands PRD §9 defines, and no others.
@@ -205,6 +205,7 @@ IMPLEMENTED = {
     "catalog",
     "adopt",
     "alias",
+    "attach",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

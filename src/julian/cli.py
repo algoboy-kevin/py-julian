@@ -1701,6 +1701,10 @@ def alias(target: str | None, name: str | None) -> None:
     click.echo(f"aliased {label} -> {clean_name}")
 
 
+#: The ``[tags]`` keys ``attach`` writes, in the order the manifest shows them.
+_ATTACH_KEYS = ("venue", "asset", "method", "code", "data")
+
+
 @main.command()
 @click.option("--venue", "venues", multiple=True, help="Venue tag, e.g. hyperliquid.")
 @click.option("--asset", "assets", multiple=True, help="Asset-class tag, e.g. equity.")
@@ -1708,5 +1712,107 @@ def alias(target: str | None, name: str | None) -> None:
 @click.option("--code-host", default="", help="e.g. github:owner/res-001-slug")
 @click.option("--data-host", default="", help="e.g. hf:owner/res-001-slug")
 def attach(venues, assets, methods, code_host, data_host) -> None:
-    """Attach catalogue metadata to this repository (local only)."""
-    _refuse("attach")
+    """Record catalogue metadata for this repository (local only)."""
+    from julian import manifest, templates
+    from julian.model import Diagnostic
+
+    root = _claims_root("attach")
+
+    def refuse(code: str, hint: str) -> None:
+        """One ``attach`` diagnostic, exit 2, never a traceback."""
+        _print_diagnostics(
+            [Diagnostic(code, "error", subject="RESEARCH.toml", hint=hint)]
+        )
+        raise SystemExit(2)
+
+    def strings(value) -> list[str]:
+        """The strings a ``[tags]`` value holds; a bare scalar counts as one."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value else []
+        if isinstance(value, (list, tuple)):
+            return [str(item) for item in value]
+        try:
+            return [str(item) for item in value]
+        except TypeError:
+            return [str(value)]
+
+    supplied = {
+        "venue": tuple(venues),
+        "asset": tuple(assets),
+        "method": tuple(methods),
+        "code": (code_host,) if code_host else (),
+        "data": (data_host,) if data_host else (),
+    }
+    supplied = {key: values for key, values in supplied.items() if values}
+    if not supplied:
+        refuse(
+            "ATTACH.NOTHING_TO_ATTACH",
+            "give at least one tag: --venue, --asset, --method, --code-host "
+            "or --data-host",
+        )
+
+    fresh: dict[str, list[str]] = {}
+    for key, values in supplied.items():
+        cleaned: list[str] = []
+        for value in values:
+            text = value.strip()
+            if not text:
+                refuse("ATTACH.EMPTY_TAG", f"{key} must not be empty")
+            if any(character.isspace() for character in text):
+                refuse(
+                    "ATTACH.INVALID_TAG",
+                    f"{key} {text!r} must not contain whitespace",
+                )
+            cleaned.append(text)
+        fresh[key] = cleaned
+
+    doc, diagnostics = manifest.load(root / "RESEARCH.toml")
+    if doc is None:
+        hint = diagnostics[0].hint if diagnostics else "RESEARCH.toml is unreadable"
+        refuse("ATTACH.MANIFEST", hint)
+
+    host = doc.get("host")
+    mode = str(host.get("mode") or "") if hasattr(host, "get") else ""
+
+    # The ``[tags]`` table, creating it when the manifest has none.
+    tags = manifest.table(doc, "tags")
+
+    recorded = {key: strings(tags.get(key)) for key in _ATTACH_KEYS}
+    merged = {
+        key: sorted(set(recorded.get(key, ())) | set(fresh.get(key, ())))
+        for key in _ATTACH_KEYS
+    }
+    written = {key: values for key, values in merged.items() if values}
+    changed = any(written.get(key) != recorded.get(key, []) for key in written)
+    if changed:
+        for key, values in written.items():
+            tags[key] = values
+        manifest.dump(doc, root / "RESEARCH.toml")
+
+    readme_changed = False
+    if mode in ("hf", "both") and (root / "README.md").is_file():
+        readme_path = root / "README.md"
+        readme = readme_path.read_text(encoding="utf-8")
+        values = [value for key in _ATTACH_KEYS for value in merged[key]]
+        updated = templates.update_readme_tags(
+            readme, slug=str(doc.get("slug") or ""), title=str(doc.get("title") or ""), tags=values
+        )
+        if updated != readme:
+            readme_path.write_text(updated, encoding="utf-8", newline="\n")
+            readme_changed = True
+
+    if changed:
+        click.echo(
+            "attached "
+            + ", ".join(
+                f"{key}={'/'.join(merged[key])}"
+                for key in _ATTACH_KEYS
+                if merged[key]
+            )
+        )
+    elif readme_changed:
+        click.echo("attach: no new metadata; README.md updated")
+    else:
+        click.echo("attach: no new metadata")
