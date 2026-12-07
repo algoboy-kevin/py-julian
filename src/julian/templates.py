@@ -587,7 +587,11 @@ def main(argv: list[str] | None = None) -> int:
         why=args.why,
     )
     target = run_dir / "manifest.toml"
-    target.write_text(record, encoding="utf-8", newline="\\n")
+    # Path.write_text's newline= argument is Python 3.10+; a scaffolded research
+    # repo may run this with the interpreter it already has, so open() is used
+    # instead. Everything in this file must stay 3.8-compatible.
+    with target.open("w", encoding="utf-8", newline="\\n") as handle:
+        handle.write(record)
     print(target.relative_to(ROOT).as_posix())
     return returncode
 

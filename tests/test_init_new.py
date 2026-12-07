@@ -364,27 +364,56 @@ def test_init_refuses_a_slug_that_breaks_the_pattern(
 
 
 def test_init_refuses_a_david_workspace(runner: CliRunner, tmp_path: Path) -> None:
-    target = tmp_path / "product"
+    # NOTE: assert the boundary SENTENCE, never the substring "david". pytest's
+    # tmp_path embeds this test's own name (``..._refuses_a_david_workspace0``),
+    # and the refusal prints the destination path, so a substring test passed even
+    # with the boundary check disabled — the generic "already exists" refusal
+    # carries the word in the path. Verified by mutating BOUNDARY_PATHS to ().
+    target = tmp_path / "target"
     (target / ".david").mkdir(parents=True)
     (target / ".david" / "config.yaml").write_text("product: demo\n")
 
-    result = _init(runner, target, slug="product")
+    result = _init(runner, target, slug="target")
 
     assert result.exit_code == 2
-    assert "david" in _stderr(result)
+    stderr = _stderr(result)
+    assert "a research repo is not a david workspace" in stderr
+    assert "holds .david" in stderr
+    assert "already exists and is not empty" not in stderr
     assert not (target / "RESEARCH.toml").exists()
 
 
 def test_init_refuses_a_requirements_tree(runner: CliRunner, tmp_path: Path) -> None:
-    target = tmp_path / "requirements"
+    target = tmp_path / "target"
     (target / "docs" / "requirements").mkdir(parents=True)
     (target / "docs" / "requirements" / "R1.md").write_text("# R1\n")
 
-    result = _init(runner, target, slug="requirements")
+    result = _init(runner, target, slug="target")
 
     assert result.exit_code == 2
-    assert "requirements" in _stderr(result)
+    stderr = _stderr(result)
+    assert "a research repo is not a david workspace" in stderr
+    assert "holds docs/requirements" in stderr
+    assert "already exists and is not empty" not in stderr
     assert not (target / "RESEARCH.toml").exists()
+
+
+@pytest.mark.parametrize("marker", [".david", "docs/requirements"])
+def test_david_boundary_detects_each_marker(marker: str, tmp_path: Path) -> None:
+    """The CLI test above can be satisfied by the served message; this one is the
+    detector itself, so it fails the moment BOUNDARY_PATHS stops covering a path."""
+    target = tmp_path / "ws"
+    (target / marker).mkdir(parents=True)
+
+    assert templates.david_boundary(target) == marker
+    assert templates.david_boundary(tmp_path / "clean") == ""
+
+
+def test_scaffold_writes_no_product_paths(runner: CliRunner, tmp_path: Path) -> None:
+    target = tmp_path / "clean"
+    assert _init(runner, target, slug="clean").exit_code == 0
+    for forbidden in (".david", "docs", "AGENTS.md", "docs/requirements"):
+        assert not (target / forbidden).exists(), f"scaffold wrote {forbidden}"
 
 
 # --- git -------------------------------------------------------------------
@@ -657,3 +686,56 @@ def test_new_pin_takes_a_name(runner: CliRunner, tmp_path: Path, monkeypatch) ->
     assert [entry["name"] for entry in pins] == ["capture"]
     assert pins[0]["complete"] is False
     assert pins[0]["verified"] is False
+
+
+def test_scaffolded_runner_works_on_the_system_python3(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    """The runner ships into a repo that may not use julian's interpreter.
+
+    Every other runner test uses ``sys.executable`` (3.11+ in this venv), which is
+    why the first version of this template passed CI while a real scaffold failed
+    on the machine's own ``python3``: ``Path.write_text(newline=...)`` is 3.10+.
+    A research repo runs whatever interpreter it already has, so the generated
+    file is held to 3.8 syntax and the system interpreter is exercised directly.
+    """
+    # The system interpreter, not whatever `uv run` puts first on PATH (which is
+    # this very venv): /usr/bin/python3 is 3.9 on macOS 15 and is what a research
+    # repo actually gets when its author types `python3 run.py`.
+    system = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else shutil.which("python3")
+    if system is None:
+        pytest.skip("no python3 on PATH to cross-check")
+    if Path(system).resolve() == Path(sys.executable).resolve():
+        pytest.skip("the system python3 is the interpreter running the tests")
+
+    probe = subprocess.run(
+        [system, "-c", "import sys; print(sys.version_info[:2])"],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"system python3 cannot run: {probe.stderr.strip()}")
+
+    target = tmp_path / "portable"
+    result = _init(runner, target, slug="portable")
+    assert result.exit_code == 0, _stderr(result)
+
+    done = subprocess.run(
+        [
+            system,
+            "-I",
+            "run.py",
+            "--class",
+            "exploratory",
+            "--",
+            system,
+            "-I",
+            "-c",
+            "print('ok')",
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert list((target / "runs").glob("*/manifest.toml")), "no run manifest written"
