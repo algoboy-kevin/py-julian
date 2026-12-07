@@ -6,7 +6,7 @@
 |---|---|
 | `main` | released state; protected; only a release PR lands here |
 | `development` | the next release; integration branch; protected |
-| `<pfx>/<CARD>-<slug>` | one task, e.g. `kj/t_ad749abf-init-command` |
+| `<pfx>/<CARD>-<slug>` | one task, e.g. `kj/t_fdf8b320-init-command` |
 | `pm-<slug>` | owner-instructed product-model work |
 
 Never push to `main` or `development` directly. Open a PR against `development`; a release PR
