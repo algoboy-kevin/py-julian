@@ -1,13 +1,21 @@
 id: F12
-title: "attach: recording where a subject sits in an external system"
+title: "attach: recording what a repository is about, without becoming a client"
 layer: "interface"
-state: planned
+state: shipped
 needs: ["F1"]
 optional_needs: []
 specs: ["S12"]
 requirements: []
-paths: ["src/julian/cli.py", "tests/test_attach.py"]
+paths: ["src/julian/cli.py", "src/julian/templates.py", "tests/test_attach.py"]
 blocked: false
 body: |
-  A metadata-only verb: it records an external locator against an object and moves no bytes. It exists so that the transport question can be answered without the CLI ever becoming a client.
+  A metadata-only verb, and the first thing the catalogue can read from a
+  repository that is not one of its own objects: the five `[tags]` keys
+  (venue, asset, method, code, data), sorted and de-duplicated, written through
+  the one manifest seam so comments survive. On an `hf` or `both` thesis the
+  same tags land in the root README's dataset-card front matter while the body
+  below it stays byte-identical, which is what makes a HuggingFace publication
+  discoverable without a push. An identical re-run is a true no-op: same bytes,
+  same inode. It exists so the transport question can be answered without the
+  CLI ever becoming a client.
   Built by card t_7afd0b7f.

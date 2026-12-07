@@ -1,10 +1,19 @@
 id: S12
 title: "attach contract"
-summary: "What attach records, and what it refuses to become."
-state: draft
+summary: "What attach records, what it refuses, and what it must never become."
+state: implemented
 requirements: []
 needs: ["S1"]
-paths: ["src/julian/cli.py"]
+paths: ["src/julian/cli.py", "src/julian/templates.py", "tests/test_attach.py"]
 blocked: false
 body: |
-  Not yet written: metadata only, one locator per subject per system, no network, no bytes. The contract has to say what happens when the same subject is attached twice.
+  Five keys only — venue, asset, method, code, data — each a sorted,
+  de-duplicated array of strings; an option left out writes nothing for its key.
+  Values may not be empty or carry whitespace. Writing goes through manifest
+  load/dump and nowhere else, so every comment elsewhere in the file survives.
+  No option at all is refused rather than treated as a no-op. On `hf` and
+  `both` hosts the dataset card gains the same tags; on `github` the README is
+  never touched. The verb makes no network call, spawns no git, and moves no
+  bytes — proven by inspection, not by a blocked socket. Two open edges the
+  contract does not yet answer: removing a tag, and what a tag value means when
+  the same key is written by a later attach with a different set.
