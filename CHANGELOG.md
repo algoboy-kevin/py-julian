@@ -3,6 +3,44 @@
 All notable changes to `py-julian`. Versions are `MAJOR.MINOR.PATCH`; the `RESEARCH.toml`
 schema version is separate and is named in every entry that touches it.
 
+## 0.1.0 — 2026-12-07
+
+The documented surface is implemented end to end. All 19 of 20 requirement criteria pass; PRD §13's
+acceptance list is verified item by item in `notes/acceptance-0.1.0.md`, every row naming the test that
+would fail if the behaviour regressed.
+
+**Verbs.** `init` (github, hf or both), `new` for every object kind, `freeze`, `probe`, `run` (record,
+verify), `claim`, `finding`, `verdict`, `pin` (add, verify, gaps), `attach`, `catalog` (with `--for`
+resolving an old name), `adopt --scan`, `alias`, `check`, `doctor`, `gate`, `release publish`, `retire`,
+`reopen`. No verb moves bytes, and the one that would — `sync` — refuses with an explanation.
+
+**What the engine enforces.** A frozen Claim's anchor is a git tag taken after the commit that contains
+it, and editing the body afterwards fails on that anchor. Pins record collections, gaps, fidelity,
+lineage and the read slice, and a parent's invalidation walks to its descendants with a visited set.
+A confirmatory run needs a clean tree, a frozen claim and confirmed probes; a verification run is bound to
+exactly one confirmatory run. A Finding cites one run; a Verdict may not claim above its weakest Finding,
+and a refuted probe cascades to the runs, Findings and Verdicts that depended on it. `release publish`
+refuses an unverified pin, a local-only output, an unadjudicated claim, a drifted manifest and a README at
+the wrong stage; `retire` refuses a single-copy pin and deletes nothing.
+
+**The catalogue is derived.** One row per repository read from its own manifest, byte-identical when
+deleted and rebuilt, `CATALOG.ID_CLASH` when two repositories claim one id with neither authoritative, and
+an alias that resolves a citation naming a repository's former name.
+
+**Research governance, not product governance.** A julian repository holds only `README.md` at the root;
+all other markdown lives under `notes/`, and `init` refuses a tree holding `.david/` or
+`docs/requirements/`.
+
+**Known gaps at 0.1.0**, stated rather than hidden:
+
+- R8.2 is `not_run`: a published Release outliving its repository on an artifact host needs a host, and
+  nothing here proves that offline.
+- The pilot study (card `t_9108b2c3`, PRD §13 item 16) has not run. It needs a real thesis, not a fixture.
+- `attach` records tags but cannot remove one, and a later `attach` with a different set for a key has no
+  stated meaning (S12).
+- `notes/` is non-authoritative by design: findings there may report numbers, and nothing there is
+  stage-checked. Only the root `README.md` is bound.
+
 ## Unreleased
 
 **PRD v3 — the complete product design after the second consultation and the case matrix.**
