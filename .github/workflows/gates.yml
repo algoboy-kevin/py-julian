@@ -49,6 +49,10 @@ jobs:
 
   david-acceptance:
     name: david acceptance
+    # Product-model checks belong to the integration branch only: this job runs
+    # when a PR targets `development`, never on a release PR into `main` and
+    # never on workflow_dispatch.
+    if: github.event_name == 'pull_request' && github.base_ref == 'development'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
