@@ -349,11 +349,20 @@ def _entry_shape_diagnostics(doc: Any) -> list[Diagnostic]:
                 continue
             for key in required:
                 value = entry.get(key)
-                # `fidelity` may be present and empty: that means "not recorded",
-                # which doctor reports. A magic string such as "not recorded"
-                # would be indistinguishable from a real fidelity value.
-                if kind == "data" and key == "fidelity" and isinstance(value, str):
-                    continue  # present: may be empty, meaning "not recorded"
+                # Present-but-empty is legal where the field is genuinely
+                # optional; a MISSING key is always an error. `fidelity` empty
+                # means "not recorded" (doctor reports it), and an exploratory
+                # run evaluates no claim by definition (PRD §6.3) — only a
+                # confirmatory or verification run must name one.
+                if isinstance(value, str):
+                    if kind == "data" and key == "fidelity":
+                        continue
+                    if (
+                        kind == "run"
+                        and key == "claim"
+                        and str(entry.get("class") or "").strip() == "exploratory"
+                    ):
+                        continue
                 if value is None or value == "":
                     diagnostics.append(
                         Diagnostic(

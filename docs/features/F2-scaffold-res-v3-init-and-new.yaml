@@ -1,0 +1,14 @@
+id: F2
+title: "Scaffolding: a hermetic res-v3 repository, init in three host modes, new"
+layer: "scaffold"
+state: shipped
+needs: ["F1"]
+optional_needs: []
+specs: ["S2"]
+requirements: ["R1"]
+paths: ["src/julian/templates.py", "src/julian/gitops.py", "tests/test_init_new.py"]
+blocked: false
+body: |
+  `init` writes README.md at the root and every other markdown under notes/, creates no docs/ and no .david/, and refuses a product workspace. The scaffolded run.py is stdlib-only and runs on the interpreter the user already has (3.9 verified). `new` appends one honest stub per kind and preserves comments.
+  
+  Cards t_59e59396 (wave 2), reviewed with two fixes: the 3.10-only write and a boundary test that was green for the wrong reason.

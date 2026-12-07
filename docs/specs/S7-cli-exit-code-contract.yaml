@@ -1,0 +1,10 @@
+id: S7
+title: "CLI exit-code contract"
+summary: "What each verb returns and what it refuses to do."
+state: implemented
+requirements: ["R10"]
+needs: ["S6"]
+paths: ["src/julian/cli.py"]
+blocked: false
+body: |
+  0 on success or warnings, 2 on any error diagnostic, and an unimplemented verb exits 2 naming its card. No verb moves bytes; no verb rewrites an immutable record. `check` stays under the 120 ms startup budget and imports no analysis library.

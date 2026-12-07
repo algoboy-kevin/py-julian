@@ -1,0 +1,14 @@
+id: F7
+title: "CLI verbs: the closed surface wired onto the engines"
+layer: "interface"
+state: in_progress
+needs: ["F2", "F3", "F4", "F5", "F6"]
+optional_needs: []
+specs: ["S7"]
+requirements: ["R10"]
+paths: ["src/julian/cli.py", "tests/test_cli.py", "tests/test_check_doctor.py"]
+blocked: false
+body: |
+  Implemented: init, new, freeze, probe, pin, run record/verify, check, doctor, gate, attach remains a stub, and release/retire/reopen/catalog/adopt/alias are still stubs naming their cards. Exit codes are the contract: 0 clean, 2 on any error diagnostic, warnings never fail.
+  
+  Card t_1c12cb0a (wave 5). Moving record: a run manifest is never rewritten; the verification link lives in the index and promotes the source run to verified.

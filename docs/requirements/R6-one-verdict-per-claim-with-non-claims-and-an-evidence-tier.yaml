@@ -4,19 +4,19 @@ statement: "Every Claim ends with an accepted Verdict at a declared evidence tie
 rationale: "Without a mandatory does-not-establish section, proxy results are cited as live conviction and negative results disappear."
 priority: must
 phase: mvp
-state: draft
-features: []
+state: approved
+features: ["F9"]
 needs: []
 blocked: false
 criteria:
-- id: R6.1
-  text: "Given a Claim with no non-claims section, when a Verdict is accepted, then it is refused."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
-- id: R6.2
-  text: "Given a Claim adjudicated as falsified, when the Thesis is concluded, then it counts as a completed outcome."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
+  - id: R6.1
+    text: "Given a Claim with no non-claims section, when a Verdict is accepted, then it is refused."
+    state: not_run
+    evidence: ""
+    evidence_level: unit
+  - id: R6.2
+    text: "Given a Claim adjudicated as falsified, when the Thesis is concluded, then it counts as a completed outcome."
+    state: not_run
+    evidence: ""
+    evidence_level: unit
 body: ''

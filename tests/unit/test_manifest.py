@@ -206,6 +206,32 @@ def test_entry_missing_required_key():
     assert codes(MINIMAL + "\n" + broken) == ["MANIFEST.MISSING"]
 
 
+def test_exploratory_run_may_record_an_empty_claim():
+    """An exploratory run evaluates no claim (PRD §6.3), so it names none.
+
+    Found by end-to-end use: `julian run record` indexed a legitimate
+    exploratory run, and `julian check` then failed the whole repository with
+    MANIFEST.MISSING because the shape rule demanded a claim on every run.
+    """
+    pin = (
+        '\n[[run]]\nid = "20261207T101500Z-ab12"\nclass = "exploratory"\nclaim = ""\n'
+        'code_rev = "a1b2c3d"\ntree = "clean"\n'
+        f'slice_sha256 = "{HEX}"\noutputs_sha256 = "{HEX}"\nstate = "recorded"\n'
+        'pins = []\ntier = "proxy"\nablations = []\n'
+    )
+    assert codes(MINIMAL + pin) == []
+
+
+def test_confirmatory_run_still_requires_a_claim():
+    pin = (
+        '\n[[run]]\nid = "20261207T101500Z-ab12"\nclass = "confirmatory"\nclaim = ""\n'
+        'code_rev = "a1b2c3d"\ntree = "clean"\n'
+        f'slice_sha256 = "{HEX}"\noutputs_sha256 = "{HEX}"\nstate = "recorded"\n'
+        'pins = []\ntier = "proxy"\nablations = []\n'
+    )
+    assert codes(MINIMAL + pin) == ["MANIFEST.MISSING"]
+
+
 def test_data_pin_may_record_an_empty_fidelity():
     """Empty fidelity means "not recorded" and is legal; a magic string is not.
 

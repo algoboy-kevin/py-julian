@@ -1,0 +1,10 @@
+id: S1
+title: "Schema-3 manifest contract"
+summary: "The shapes, states and diagnostics every other module relies on."
+state: verified
+requirements: ["R10"]
+needs: []
+paths: ["src/julian/manifest.py"]
+blocked: false
+body: |
+  Shape rules of PRD 8, atomic comment-preserving writes, tomllib for immutable run manifests, diagnostics returned rather than raised. Present-but-empty is legal only for a pin's fidelity and an exploratory run's claim; a missing key is always an error.

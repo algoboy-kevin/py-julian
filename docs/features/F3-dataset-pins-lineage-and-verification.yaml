@@ -1,0 +1,15 @@
+id: F3
+title: "Pins: dataset pins with lineage, gaps and verification"
+layer: "data"
+state: in_progress
+state_reason: "Code shipped on development (pins.py, 30 tests). R3.2 — a release or retirement refused for a pin with no remote copy — can only be proven once release publish exists (card t_ba46b0e7)."
+needs: ["F1"]
+optional_needs: []
+specs: ["S3"]
+requirements: ["R3"]
+paths: ["src/julian/pins.py", "src/julian/hashing.py", "tests/test_pins.py", "tests/test_hashing.py"]
+blocked: false
+body: |
+  A pin is a single file or a collection; its digest is recomputed on verify and a mismatch names the pin with both digests and byte counts. Parents must exist and stay acyclic, and invalidation walks the lineage transitively. Remote verification reads through an injected fetcher and never writes. `fidelity` present-but-empty means 'not recorded'.
+  
+  Cards t_3ac2797c and t_0a449cbc (waves 2-3).
