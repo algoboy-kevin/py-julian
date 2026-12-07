@@ -363,6 +363,15 @@ def _entry_shape_diagnostics(doc: Any) -> list[Diagnostic]:
                         and str(entry.get("class") or "").strip() == "exploratory"
                     ):
                         continue
+                    # A probe that has not run yet has nothing to report: until
+                    # it is confirmed, refuted or expired, an empty result and
+                    # an empty evidence digest are the truthful record, not a
+                    # missing key. `julian new probe` must not fail its own
+                    # `check` (found by the case matrix, T12).
+                    if kind == "probe" and key in ("result", "evidence_sha256"):
+                        state = str(entry.get("state") or "").strip()
+                        if state in ("declared", "open"):
+                            continue
                 if value is None or value == "":
                     diagnostics.append(
                         Diagnostic(

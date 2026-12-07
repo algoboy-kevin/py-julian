@@ -232,6 +232,28 @@ def test_confirmatory_run_still_requires_a_claim():
     assert codes(MINIMAL + pin) == ["MANIFEST.MISSING"]
 
 
+def test_a_declared_probe_may_record_no_result():
+    """A probe that has not run has nothing to report (PRD §6.3).
+
+    Found by the case matrix (T12): `julian new probe` wrote a legal declared
+    probe, and `julian check` then failed the repository with MANIFEST.MISSING
+    because the shape rule treated the empty result as a missing key.
+    """
+    probe = (
+        '\n[[probe]]\nid = "P1"\nsubject = "thesis"\nquestion = "is the tape monotonic"\n'
+        'state = "declared"\nresult = ""\nevidence_sha256 = ""\n'
+    )
+    assert codes(MINIMAL + probe) == []
+
+
+def test_a_confirmed_probe_must_record_what_it_found():
+    probe = (
+        '\n[[probe]]\nid = "P1"\nsubject = "thesis"\nquestion = "is the tape monotonic"\n'
+        'state = "confirmed"\nresult = ""\nevidence_sha256 = ""\n'
+    )
+    assert codes(MINIMAL + probe) == ["MANIFEST.MISSING", "MANIFEST.MISSING"]
+
+
 def test_data_pin_may_record_an_empty_fidelity():
     """Empty fidelity means "not recorded" and is legal; a magic string is not.
 

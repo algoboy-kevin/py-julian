@@ -11,12 +11,12 @@ blocked: false
 criteria:
   - id: R7.1
     text: "Given an unverified pin, when a Release is published, then it is refused."
-    state: not_run
-    evidence: ""
-    evidence_level: unit
+    state: passed
+    evidence: '"assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)" -- tests/test_release_retire.py:135'
+    evidence_level: integration
   - id: R7.2
     text: "Given a published Release, when a later review invalidates a run, then the Release becomes retracted or is superseded, and is never edited in place."
-    state: not_run
-    evidence: ""
-    evidence_level: unit
+    state: passed
+    evidence: '"assert "RELEASE.IMMUTABLE" in _codes(diagnostics)" -- tests/test_release_retire.py:208'
+    evidence_level: integration
 body: ''

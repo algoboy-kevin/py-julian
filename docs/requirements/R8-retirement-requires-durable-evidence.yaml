@@ -11,9 +11,9 @@ blocked: false
 criteria:
   - id: R8.1
     text: "Given a repository with one unreplicated pin, when retirement is attempted, then it is refused and names the pin."
-    state: not_run
-    evidence: ""
-    evidence_level: unit
+    state: passed
+    evidence: '"assert "RETIRE.SINGLE_COPY_PIN" in _codes(diagnostics)" -- tests/test_release_retire.py:304'
+    evidence_level: integration
   - id: R8.2
     text: "Given a retired Thesis, when the catalogue is rebuilt without the repository, then the published Release artifact still resolves on the artifact host."
     state: not_run
