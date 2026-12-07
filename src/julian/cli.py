@@ -25,10 +25,9 @@ EPILOG = (
     "code, environment and execution."
 )
 
-#: The closed v3 verb surface (PRD §9) and the kanban card that owns each stub.
+#: The closed v3 verb surface (PRD §9) and the kanban card that owns each
+#: remaining stub. ``init`` and ``new`` are implemented (W2-A) and are gone.
 CARDS: dict[str, str] = {
-    "init": "t_59e59396",
-    "new": "t_59e59396",
     "freeze": "t_db099b43",
     "probe": "t_db099b43",
     "pin": "t_0a449cbc",
@@ -90,7 +89,7 @@ def sync() -> None:
 
 
 @main.command()
-@click.argument("slug", required=False, default=None)
+@click.argument("slug")
 @click.option("--title", default="", help="Human title; defaults to the slug.")
 @click.option("--dir", "target", default=None, help="Where to create the repo (default: ./<slug>).")
 @click.option(
@@ -103,14 +102,163 @@ def sync() -> None:
 @click.option("--data-repo", default="", help="Artifact host, e.g. hf:owner/res-001-slug.")
 @click.option("--id", "res_id", default=None, help="Force the RES-XXX id (default: next free).")
 @click.option("--git/--no-git", default=True, help="Initialise a git repository.")
-def init(slug: str | None, title, target, host, data_repo, res_id, git) -> None:
-    """Create a research repository: RESEARCH.toml, thesis, plan, runner, Makefile.
+def init(slug: str, title, target, host, data_repo, res_id, git) -> None:
+    """Create a research repository: manifest, README, notes, runner, Makefile.
 
     The scaffold is hermetic: it pins the template version, copies a small
     run.py instead of importing one, and writes no code the repository cannot
-    read on its own.
+    read on its own. It creates no remote and pushes nothing (PRD 2.2).
     """
-    _refuse("init")
+    from pathlib import Path
+
+    from julian import gitops, templates
+
+    try:
+        clean_slug = templates.check_slug(slug)
+    except templates.ScaffoldError as exc:
+        click.echo(f"init: {exc}", err=True)
+        raise SystemExit(2)
+
+    destination = Path(target) if target else Path.cwd() / clean_slug
+
+    # The david boundary comes first: a product workspace is refused by name,
+    # not as a generic "not empty" directory.
+    boundary = templates.david_boundary(destination)
+    if boundary:
+        click.echo(
+            f"init: {destination} holds {boundary}: a research repo is not a david "
+            "workspace, and julian writes no .david/, docs/requirements/ or AGENTS.md",
+            err=True,
+        )
+        raise SystemExit(2)
+
+    if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+        click.echo(f"init: {destination} already exists and is not empty", err=True)
+        raise SystemExit(2)
+
+    if res_id is None:
+        res_id = templates.next_res_id(
+            templates.catalogue_ids(templates.catalogue_path())
+        )
+    else:
+        try:
+            templates.res_id_number(res_id)
+        except templates.ScaffoldError as exc:
+            click.echo(f"init: {exc}", err=True)
+            raise SystemExit(2)
+
+    created = templates.created_today()
+    files = templates.scaffold(
+        slug=clean_slug,
+        title=title or clean_slug,
+        host=host,
+        res_id=res_id,
+        created=created,
+        data_repo=data_repo,
+    )
+
+    for relative, text in files.items():
+        path = destination / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    if git:
+        try:
+            sha = gitops.init_repo(destination, f"init: scaffold {res_id} ({res_id.lower()})")
+        except gitops.GitError as exc:
+            click.echo(f"init: {exc}", err=True)
+            raise SystemExit(2)
+        click.echo(f"first commit {sha[:12]}")
+
+    click.echo(f"initialised {res_id} at {destination} (host: {host})")
+
+
+def _repo_root():
+    """The nearest enclosing repository, or a fail-closed exit 2."""
+    from pathlib import Path
+
+    here = Path.cwd()
+    for candidate in (here, *here.parents):
+        if (candidate / "RESEARCH.toml").is_file():
+            return candidate
+    click.echo("new: not a julian repository (no RESEARCH.toml here or above)", err=True)
+    raise SystemExit(2)
+
+
+def _existing_file_ids(root, kind: str) -> list[str]:
+    """Ids already taken by run, release or doc artifacts."""
+    if kind == "run":
+        return [p.parent.name for p in (root / "runs").glob("*/manifest.toml")]
+    if kind == "release":
+        return [p.stem for p in (root / "releases").glob("r*.json")]
+    if kind == "doc":
+        return [p.name.split("-")[0] for p in (root / "notes").glob("DOC*.md")]
+    return []
+
+
+def _spawn(
+    kind: str,
+    *,
+    title: str = "",
+    name: str = "",
+    run_class: str = "exploratory",
+    dependency_kind: str = "release",
+) -> None:
+    """Spawn one object with the next free id (PRD §9)."""
+    from julian import manifest, templates
+
+    root = _repo_root()
+    path = root / "RESEARCH.toml"
+    doc, diagnostics = manifest.load(path)
+    if doc is None:
+        for diagnostic in diagnostics:
+            click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
+        raise SystemExit(2)
+
+    created = templates.created_today()
+    if kind in templates.MANIFEST_KINDS:
+        array_name = templates.MANIFEST_KINDS[kind]
+        used = templates.used_ids(manifest.array_of_tables(doc, array_name), kind)
+        # A pin is named, not numbered: `new pin --name capture` is its id.
+        ident = (
+            name or "TODO_name"
+            if kind == "pin"
+            else templates.next_kind_id(kind, used)
+        )
+        fragment = templates.manifest_entry(
+            kind,
+            ident,
+            title=title,
+            created=created,
+            name=name,
+            dependency_kind=dependency_kind,
+        )
+        # Append the stub, re-parse the whole file and rewrite it through the
+        # tomlkit seam, so the scaffold's comments and key order survive. A
+        # fragment that does not parse leaves the manifest untouched.
+        previous = path.read_text(encoding="utf-8")
+        path.write_text(
+            previous.rstrip("\n") + "\n" + fragment, encoding="utf-8", newline="\n"
+        )
+        updated, problems = manifest.load(path)
+        if updated is None:
+            path.write_text(previous, encoding="utf-8", newline="\n")
+            for diagnostic in problems:
+                click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
+            raise SystemExit(2)
+        manifest.dump(updated, path)
+        click.echo(f"{ident} ({kind}) added to RESEARCH.toml")
+        return
+
+    ident = templates.next_kind_id(kind, _existing_file_ids(root, kind))
+
+    relative, text = templates.file_artifact(
+        kind, ident, created=created, title=title, run_class=run_class
+    )
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    click.echo(f"{ident} written to {relative}")
 
 
 @main.group(invoke_without_command=True)
@@ -122,67 +270,94 @@ def new(ctx: click.Context) -> None:
     verdict, review, release or doc.
     """
     if ctx.invoked_subcommand is None:
-        _refuse("new")
+        from julian import templates
+
+        click.echo("new: a kind is required: " + ", ".join(templates.KINDS), err=True)
+        raise SystemExit(2)
 
 
 @new.command(name="claim")
-def new_claim() -> None:
+@click.option("--title", default="", help="One falsifiable sentence (the statement).")
+def new_claim(title: str) -> None:
     """Spawn a Claim, next free id."""
-    _refuse("new")
+    _spawn("claim", title=title)
 
 
 @new.command(name="probe")
-def new_probe() -> None:
+@click.option("--title", default="", help="The question the probe answers.")
+def new_probe(title: str) -> None:
     """Spawn a Probe, next free id."""
-    _refuse("new")
+    _spawn("probe", title=title)
 
 
 @new.command(name="pin")
-def new_pin() -> None:
+@click.option("--name", default="", help="Pin name (default: TODO_name).")
+@click.option("--title", default="", help="Fidelity note.")
+def new_pin(name: str, title: str) -> None:
     """Spawn a Pin, next free id."""
-    _refuse("new")
+    _spawn("pin", name=name, title=title)
 
 
 @new.command(name="run")
-def new_run() -> None:
+@click.option(
+    "--class",
+    "run_class",
+    type=click.Choice(["exploratory", "confirmatory", "verification"]),
+    default="exploratory",
+    show_default=True,
+    help="Run class.",
+)
+def new_run(run_class: str) -> None:
     """Spawn a Run record, next free id."""
-    _refuse("new")
+    _spawn("run", run_class=run_class)
 
 
 @new.command(name="dependency")
-def new_dependency() -> None:
+@click.option(
+    "--kind",
+    "dependency_kind",
+    type=click.Choice(["release", "pin", "engine"]),
+    default="release",
+    show_default=True,
+    help="What the dependency points at.",
+)
+def new_dependency(dependency_kind: str) -> None:
     """Spawn a Dependency, next free id."""
-    _refuse("new")
+    _spawn("dependency", dependency_kind=dependency_kind)
 
 
 @new.command(name="finding")
-def new_finding() -> None:
+@click.option("--title", default="", help="One-sentence result.")
+def new_finding(title: str) -> None:
     """Spawn a Finding, next free id."""
-    _refuse("new")
+    _spawn("finding", title=title)
 
 
 @new.command(name="verdict")
-def new_verdict() -> None:
+@click.option("--title", default="", help="What the verdict establishes.")
+def new_verdict(title: str) -> None:
     """Spawn a Verdict, next free id."""
-    _refuse("new")
+    _spawn("verdict", title=title)
 
 
 @new.command(name="review")
-def new_review() -> None:
+@click.option("--title", default="", help="The critique, in one sentence.")
+def new_review(title: str) -> None:
     """Spawn a Review, next free id."""
-    _refuse("new")
+    _spawn("review", title=title)
 
 
 @new.command(name="release")
 def new_release() -> None:
     """Spawn a Release placeholder, next free id."""
-    _refuse("new")
+    _spawn("release")
 
 
 @new.command(name="doc")
-def new_doc() -> None:
+@click.option("--title", default="", help="Document title.")
+def new_doc(title: str) -> None:
     """Spawn a Document, next free id."""
-    _refuse("new")
+    _spawn("doc", title=title)
 
 
 @main.command()

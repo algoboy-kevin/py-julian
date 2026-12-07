@@ -1,0 +1,872 @@
+"""The hermetic ``res-v3`` scaffold and the ``new`` object templates.
+
+PRD §2.1 fixes the shapes a repository can take. The manifest is identical in
+every mode; only ``[host]`` and the dataset card (``--host hf`` keeps the whole
+thesis on HuggingFace, so the README carries YAML front matter) change.
+
+Two owner rulings narrow the scaffold below the PRD's prose:
+
+* a research repository is never a david workspace, so ``init`` refuses a target
+  that holds ``.david/`` or ``docs/requirements/`` and the scaffold writes
+  neither (nor ``AGENTS.md``);
+* julian writes no ``docs/`` directory at all: every markdown file it scaffolds
+  lives under ``notes/`` and ``README.md`` is the only root markdown (GitHub
+  renders it, and a HuggingFace dataset card must be the root README).
+
+The scaffold is hermetic: ``run.py`` is copied into the repository and imports
+nothing but the standard library, so a generated repository keeps working with
+``julian`` uninstalled. Nothing in this module imports ``tomlkit`` — the
+manifest seam stays in :mod:`julian.manifest`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from julian import SCHEMA, TEMPLATE_VERSION, __version__
+from julian.model import LIFECYCLE
+
+#: PRD §2.1, exactly.
+HOST_MODES = ("github", "hf", "both")
+
+#: PRD §9 ``new``, exactly (the group help test pins this set).
+KINDS = (
+    "claim",
+    "probe",
+    "pin",
+    "run",
+    "dependency",
+    "finding",
+    "verdict",
+    "review",
+    "release",
+    "doc",
+)
+
+#: Kinds that append an array-of-tables entry to ``RESEARCH.toml`` (PRD §8).
+MANIFEST_KINDS: dict[str, str] = {
+    "claim": "claim",
+    "probe": "probe",
+    "pin": "data",
+    "dependency": "requires",
+    "finding": "finding",
+    "verdict": "verdict",
+    "review": "review",
+}
+
+#: Kinds that live as their own file: a run manifest, a release placeholder,
+#: or prose.
+FILE_KINDS = ("run", "release", "doc")
+
+_RES_ID = re.compile(r"^RES-(\d{3})$")
+
+
+class ScaffoldError(ValueError):
+    """A request the PRD does not allow: bad slug, bad id, occupied target."""
+
+
+#: PRD §9: the slug is the directory name and the citation key.
+SLUG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def check_slug(slug: str) -> str:
+    """Return ``slug`` when it matches the PRD pattern, else raise.
+
+    ``init`` refuses a slug rather than silently rewriting it: the directory
+    name is the citation key, so a typo must surface where it was typed.
+    """
+    if not SLUG_PATTERN.match(slug):
+        raise ScaffoldError(
+            f"slug must match {SLUG_PATTERN.pattern} (lowercase letters, digits "
+            f"and single hyphens), not {slug!r}"
+        )
+    return slug
+
+
+def res_id_number(res_id: str) -> int:
+    match = _RES_ID.match(res_id)
+    if match is None:
+        raise ScaffoldError(f"id must look like RES-001, not {res_id!r}")
+    return int(match.group(1))
+
+
+def next_res_id(seen: Iterable[str]) -> str:
+    """The next free ``RES-XXX`` given the ids already in use."""
+    numbers = [int(m.group(1)) for m in map(_RES_ID.match, seen) if m is not None]
+    return f"RES-{(max(numbers) + 1) if numbers else 1:03d}"
+
+
+def catalogue_path() -> Path:
+    """The local catalogue ``init`` mints the next id from (PRD §11)."""
+    return Path.home() / ".config" / "julian" / "repos.toml"
+
+
+def _ids_in(node: Any) -> Iterable[str]:
+    """Every ``id = "RES-NNN"`` value in a parsed catalogue, at any depth."""
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key == "id" and isinstance(value, str):
+                yield value
+            else:
+                yield from _ids_in(value)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _ids_in(item)
+
+
+def catalogue_ids(path: Path) -> list[str]:
+    """The ``RES-NNN`` ids recorded in the local catalogue.
+
+    The catalogue is derived and may be absent: a missing, unreadable or
+    malformed file means "nothing to read", never a failure — ``init`` mints
+    ``RES-001`` and the repository is still created offline.
+    """
+    try:
+        with path.open("rb") as handle:
+            parsed = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    return [value for value in _ids_in(parsed) if _RES_ID.match(value)]
+
+
+#: Paths that mark a *product* workspace. A research repository is never one.
+BOUNDARY_PATHS = (".david", "docs/requirements")
+
+
+def david_boundary(target: Path) -> str:
+    """The product-workspace path ``target`` holds, or ``""`` when it holds none."""
+    for relative in BOUNDARY_PATHS:
+        if (target / relative).exists():
+            return relative
+    return ""
+
+
+def _toml_str(value: str) -> str:
+    """A TOML basic string; JSON escaping is a strict subset for our values."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def host_table(host: str, slug: str, res_id: str, data_repo: str = "") -> dict[str, str]:
+    """PRD §2.1: the only block that differs between the three host modes."""
+    if host not in HOST_MODES:
+        raise ScaffoldError(f"host must be one of {', '.join(HOST_MODES)}, not {host!r}")
+    stem = f"{res_id.lower()}-{slug}"
+    if host == "github":
+        code, data = f"github:{stem}", data_repo or f"hf:{stem}"
+    elif host == "hf":
+        code, data = f"hf:{stem}", data_repo or f"hf:{stem}/data/"
+    else:
+        code, data = f"github:{stem}", data_repo or f"hf:{stem}"
+    return {"mode": host, "code": code, "data": data}
+
+
+def manifest_text(
+    *,
+    slug: str,
+    title: str,
+    host: str,
+    res_id: str,
+    created: str,
+    data_repo: str = "",
+    tool_version: str = __version__,
+) -> str:
+    """Render ``RESEARCH.toml`` (PRD §8). Comments are deliberate."""
+    hosts = host_table(host, slug, res_id, data_repo)
+    return f"""# julian manifest — one thesis, one repository, one file (schema {SCHEMA}).
+# Comments survive every rewrite: julian edits this file through tomlkit.
+schema   = {SCHEMA}
+id       = {_toml_str(res_id)}
+slug     = {_toml_str(slug)}
+title    = {_toml_str(title)}
+thesis   = "exploring"
+template = {_toml_str(TEMPLATE_VERSION)}
+tool     = {_toml_str(f"julian {tool_version}")}
+created  = {_toml_str(created)}
+
+[host]
+# Transport is out of scope (PRD 2.2): these strings record intent and move no bytes.
+mode = {_toml_str(hosts["mode"])}
+code = {_toml_str(hosts["code"])}
+data = {_toml_str(hosts["data"])}
+
+# Objects append below; `julian new <kind>` writes the next free id. The block
+# under this comment is the shape of each, commented out because an empty
+# manifest is a valid one: a Thesis may hold zero Claims while exploring.
+#
+# [[claim]]                      # one table per revision; `freeze` fills protocol/anchor/sha256
+# id = "C1"
+# rev = 1
+# state = "draft"
+# statement = "one falsifiable sentence"
+# falsifier = "the observation that would refute it"
+# decision = "the rule that decides accept / refute / inconclusive"
+# protocol = ""
+# anchor = ""
+# sha256 = ""
+# supersedes = ""
+#
+# [[probe]]
+# id = "P1"
+# subject = "pin:<name> | dependency:<id> | thesis"
+# question = "what the apparatus check answers"
+# state = "declared"
+# result = ""
+# evidence_sha256 = ""
+#
+# [[data]]
+# name = "cap2_20261016"
+# collection = false
+# sha256 = "<64 hex of the bytes or the collection manifest>"
+# bytes = 0
+# complete = false
+# gaps = []
+# fidelity = "0.1 s bbo, venue 1 s sweep"
+# formats = {{}}
+# parents = []
+# producer = ""
+# replicated = false
+# verified = false
+# remote = "hf:owner/{res_id.lower()}-{slug}/data/cap2/"
+#
+# [[run]]
+# id = "20261207T101500Z-ab12"
+# class = "confirmatory"
+# claim = "C1@rev1"
+# code_rev = "a1b2c3d"
+# tree = "clean"
+# slice_sha256 = "<64 hex of window/universe/filters/seed>"
+# pins = []
+# tier = "proxy"
+# ablations = []
+# outputs_sha256 = "<64 hex>"
+# state = "recorded"
+# verifies = ""
+# supersedes = ""
+# why = ""
+#
+# [[release]]
+# id = "r1"
+# at = "2026-12-09"
+# claims = ["C1@rev1"]
+# artifact = "hf:owner/{res_id.lower()}-{slug}/releases/r1.json"
+# manifests = {{}}
+# readme_sha256 = "<64 hex of the README as published>"
+# state = "published"
+"""
+
+
+def card_front_matter(slug: str, title: str, host: str) -> str:
+    """The HuggingFace dataset card. Empty on ``--host github``."""
+    if host != "hf":
+        return ""
+    return f"""---
+pretty_name: {json.dumps(title, ensure_ascii=False)}
+tags:
+  - research
+  - julian
+  - {slug}
+---
+
+"""
+
+
+def readme_text(*, slug: str, title: str, host: str, res_id: str, created: str) -> str:
+    """The *exploring* stage of PRD §7: question, method, status, owner, links.
+
+    The only root markdown julian writes: GitHub renders it, and a HuggingFace
+    dataset card must be the root README. No results, no numbers.
+    """
+    return card_front_matter(slug, title, host) + f"""# {title}
+
+<!-- julian:readme-stage exploring -->
+
+## Abstract
+
+TODO: the question this thesis asks, in one paragraph. No numbers, no results.
+
+## Method
+
+TODO: the planned approach, and why it can answer the question.
+
+## Status
+
+exploring — {res_id}, created {created}. No Claim is frozen yet.
+
+## Owner and dates
+
+Owner: TODO. Started {created}. Last reviewed {created}.
+
+## Links
+
+- Manifest: `RESEARCH.toml` (schema {SCHEMA}, template {TEMPLATE_VERSION})
+- Thesis notes: `notes/thesis.md`
+- State document: `notes/HANDOVER.md`
+- Run records: `runs/`
+"""
+
+
+def handover_text(*, slug: str, title: str, res_id: str, created: str) -> str:
+    """``notes/HANDOVER.md``: the state document a fresh context resumes from.
+
+    It carries no results — the README is the only front page (PRD §7) — and
+    records what the next context needs: where we are, the next step, what is
+    open, what was verified, and the handles to the evidence.
+    """
+    return f"""# HANDOVER — {title}
+
+<!-- julian:handover -->
+
+State document for a fresh context. It carries no results: the README is the
+only front page (PRD 7).
+
+fresh_against = ""
+
+## Where we are
+
+{res_id} was scaffolded on {created}; the thesis is *exploring* and no Claim is
+frozen. Nothing has been run yet.
+
+## Next step
+
+1. Write the question into `README.md` under Abstract.
+2. Fill `notes/thesis.md`: the question and the decision rule.
+3. `julian new claim`, then fill its statement, falsifier and decision rule.
+
+## Open questions
+
+- TODO: what would make this thesis not worth pursuing?
+
+## Verified
+
+Nothing yet: no Run and no Release, so there is nothing to verify.
+
+## Handles
+
+- Manifest: `RESEARCH.toml`
+- Runs: `runs/`
+- Records: TODO: dataset pin names, run ids and release ids as they appear
+"""
+
+
+def thesis_text(*, slug: str, title: str, res_id: str, created: str) -> str:
+    """``notes/thesis.md``: the long-form argument, non-authoritative prose."""
+    return f"""# Thesis — {title}
+
+<!-- Non-authoritative prose: the README is the only front page (PRD 7). -->
+
+{res_id}, opened {created} as `{slug}`. This file holds the argument that does
+not fit the README: why the question matters, what is already known, and what
+would change our mind. No results belong here; a result is a Run and a Finding.
+
+## The question
+
+TODO: one question, phrased so an answer could refute it.
+
+## Why it matters
+
+TODO: the decision this changes, and for whom.
+
+## What is already known
+
+TODO: prior work, with a link for each claim. Mark anything unverified.
+
+## Decision rule
+
+TODO: the rule that decides accept / refute / inconclusive for the first Claim,
+written before the first confirmatory run so it cannot be fitted afterwards.
+
+## What would change our mind
+
+TODO: the observation that ends the thesis early.
+"""
+
+
+def makefile_text() -> str:
+    # Tabs, not spaces: make recipes need a leading tab.
+    return """# Hermetic scaffold: the runner is local, the tool is optional.
+.PHONY: all run check
+
+all: check
+
+check:
+\t@if command -v julian >/dev/null 2>&1; then julian check; \\
+\telse echo "julian is not installed; run the manifest checks where it is"; fi
+
+run:
+\t@python run.py --class exploratory -- python -c "print('replace me with a script')"
+"""
+
+
+def gitignore_text() -> str:
+    return """__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.tmp
+.DS_Store
+"""
+
+
+RUN_PY = '''#!/usr/bin/env python3
+"""Record one immutable run for this repository.
+
+Copied by ``julian init``; never imported from julian. Standard library only, so
+this file keeps working with julian uninstalled (PRD 2.1, 9).
+
+    python run.py --class exploratory -- python experiments/first_look.py
+    python run.py --class confirmatory --claim C1@rev1 --pin capture --tier proxy \\
+        -- python experiments/test.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import secrets
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+RUNS = ROOT / "runs"
+CLASSES = ("exploratory", "confirmatory", "verification")
+TIERS = ("proxy", "replicated", "direct")
+
+
+def git(*args: str) -> str:
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return ""
+    if done.returncode != 0:
+        return ""
+    return done.stdout.strip()
+
+
+def code_rev() -> str:
+    return git("rev-parse", "--verify", "HEAD") or "unknown"
+
+
+def tree_state() -> str:
+    if not git("rev-parse", "--is-inside-work-tree"):
+        return "unknown"
+    return "dirty" if git("status", "--porcelain") else "clean"
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def tree_digest(root: Path) -> str:
+    """SHA-256 over sorted relative paths, sizes and contents; dir or file."""
+    if not root.exists():
+        return hashlib.sha256(b"").hexdigest()
+    if root.is_file():
+        return file_digest(root)
+    digest = hashlib.sha256()
+    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(child.relative_to(root).as_posix().encode())
+        digest.update(b"\\0")
+        digest.update(file_digest(child).encode())
+        digest.update(b"\\n")
+    return digest.hexdigest()
+
+
+def new_run_id() -> str:
+    """``YYYYMMDDTHHMMSSZ-xxxx``: sortable, UTC, four random hex characters."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return stamp + "-" + secrets.token_hex(2)
+
+
+def quoted(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def quoted_list(values: list[str]) -> str:
+    return "[" + ", ".join(quoted(v) for v in values) + "]"
+
+
+def manifest_text(**fields: object) -> str:
+    return (
+        "# Immutable run record. `julian run record` indexes this file.\\n"
+        f'id = {quoted(str(fields["id"]))}\\n'
+        f'class = {quoted(str(fields["class"]))}\\n'
+        f'claim = {quoted(str(fields["claim"]))}\\n'
+        f'code_rev = {quoted(str(fields["code_rev"]))}\\n'
+        f'tree = {quoted(str(fields["tree"]))}\\n'
+        f'slice_sha256 = {quoted(str(fields["slice_sha256"]))}\\n'
+        f'pins = {quoted_list(list(fields["pins"]))}\\n'
+        f'tier = {quoted(str(fields["tier"]))}\\n'
+        'ablations = []\\n'
+        f'outputs_sha256 = {quoted(str(fields["outputs_sha256"]))}\\n'
+        f'state = {quoted(str(fields["state"]))}\\n'
+        f'verifies = {quoted(str(fields["verifies"]))}\\n'
+        f'supersedes = {quoted(str(fields["supersedes"]))}\\n'
+        f'why = {quoted(str(fields["why"]))}\\n'
+    )
+
+
+def fail(message: str) -> int:
+    print("run.py: " + message, file=sys.stderr)
+    return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Record one immutable run.")
+    parser.add_argument("--class", dest="run_class", choices=CLASSES, default="exploratory")
+    parser.add_argument("--claim", default="", help="C1@rev2; required for confirmatory runs")
+    parser.add_argument("--pin", action="append", default=[], dest="pins")
+    parser.add_argument("--tier", choices=TIERS, default="proxy")
+    parser.add_argument("--slice", action="append", default=[], dest="slices",
+                        help="Text or path defining the read slice (window/universe/filters/seed)")
+    parser.add_argument("--outputs", default="outputs",
+                        help="Output directory, relative to runs/<id>/ (default: outputs)")
+    parser.add_argument("--verifies", default="", help="The confirmatory run a verification verifies")
+    parser.add_argument("--supersedes", default="")
+    parser.add_argument("--why", choices=("", "cosmetic", "bug"), default="")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+
+    command = args.command
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        return fail("a command is required after --")
+
+    if args.run_class == "confirmatory":
+        if not args.claim:
+            return fail("a confirmatory run must name a frozen claim revision (--claim C1@rev2)")
+        state = tree_state()
+        if state != "clean":
+            return fail(
+                "a confirmatory run needs a clean tree; the working tree is " + state
+            )
+    if args.run_class == "verification" and not args.verifies:
+        return fail("a verification run must name exactly one source run (--verifies)")
+
+    run_id = new_run_id()
+    run_dir = RUNS / run_id
+    run_dir.mkdir(parents=True, exist_ok=False)
+    outputs = run_dir / args.outputs
+
+    slice_source = "\\n".join(args.slices) if args.slices else " ".join(command)
+    slice_digest = hashlib.sha256(slice_source.encode()).hexdigest()
+
+    try:
+        completed = subprocess.run(command, cwd=ROOT)
+        returncode = completed.returncode
+    except FileNotFoundError:
+        return fail("command not found: " + command[0])
+
+    record = manifest_text(
+        id=run_id,
+        **{"class": args.run_class},
+        claim=args.claim,
+        code_rev=code_rev(),
+        tree=tree_state(),
+        slice_sha256=slice_digest,
+        pins=args.pins,
+        tier=args.tier,
+        outputs_sha256=tree_digest(outputs),
+        state="recorded" if returncode == 0 else "failed",
+        verifies=args.verifies,
+        supersedes=args.supersedes,
+        why=args.why,
+    )
+    target = run_dir / "manifest.toml"
+    target.write_text(record, encoding="utf-8", newline="\\n")
+    print(target.relative_to(ROOT).as_posix())
+    return returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def render(
+    slug: str,
+    title: str,
+    host: str,
+    res_id: str,
+    data_repo: str = "",
+    created: str = "",
+    tool_version: str = __version__,
+) -> dict[str, str]:
+    """Return ``{relative path: text}`` for a new repository (PRD §2.1).
+
+    Pure: no I/O, no clock, no ``julian`` import inside the rendered files. The
+    same arguments always produce the same bytes; ``created`` defaults to today
+    only because a caller that omits it has no other date to offer.
+    """
+    title = title or slug
+    created = created or created_today()
+    files = {
+        "RESEARCH.toml": manifest_text(
+            slug=slug,
+            title=title,
+            host=host,
+            res_id=res_id,
+            created=created,
+            data_repo=data_repo,
+            tool_version=tool_version,
+        ),
+        "README.md": readme_text(
+            slug=slug, title=title, host=host, res_id=res_id, created=created
+        ),
+        "notes/thesis.md": thesis_text(
+            slug=slug, title=title, res_id=res_id, created=created
+        ),
+        "notes/HANDOVER.md": handover_text(
+            slug=slug, title=title, res_id=res_id, created=created
+        ),
+        "run.py": RUN_PY,
+        "Makefile": makefile_text(),
+        ".gitignore": gitignore_text(),
+    }
+    return files
+
+
+def scaffold(
+    *,
+    slug: str,
+    title: str,
+    host: str,
+    res_id: str,
+    created: str,
+    data_repo: str = "",
+    tool_version: str = __version__,
+) -> dict[str, str]:
+    """Keyword form of :func:`render`, kept for callers that name every field."""
+    return render(
+        slug,
+        title,
+        host,
+        res_id,
+        data_repo=data_repo,
+        created=created,
+        tool_version=tool_version,
+    )
+
+
+# --- `julian new` ----------------------------------------------------------
+
+
+def _id_prefix(kind: str) -> str:
+    return {
+        "claim": "C",
+        "probe": "P",
+        "run": "R",
+        "dependency": "D",
+        "finding": "F",
+        "verdict": "V",
+        "review": "RV",
+        "release": "REL",
+        "doc": "DOC",
+    }[kind]
+
+
+def initial_state(kind: str) -> str:
+    """The state a new object starts in, read from ``model.LIFECYCLE``.
+
+    The lifecycle is ordered, so its first key is the initial state; nothing
+    here hard-codes a state name that the model could change.
+    """
+    states = LIFECYCLE.get(kind)
+    if not states:
+        raise ScaffoldError(f"{kind!r} has no lifecycle")
+    return next(iter(states))
+
+
+def next_kind_id(kind: str, used: Iterable[str]) -> str:
+    """The next free id for a kind: ``C1``, ``C2`` … ``r1``, ``DOC1``."""
+    prefix = _id_prefix(kind)
+    numbers = []
+    for value in used:
+        match = re.fullmatch(re.escape(prefix) + r"(\d+)", value)
+        if match:
+            numbers.append(int(match.group(1)))
+    number = (max(numbers) + 1) if numbers else 1
+    return f"{prefix}{number}"
+
+
+def used_ids(entries: Iterable[Mapping[str, Any]], kind: str) -> list[str]:
+    """The ids already taken inside one manifest array (``data`` uses ``name``).
+
+    ``[[requires]]`` carries no id in the PRD §8 shape (``kind``/``repo``/
+    ``release``/``sha256``), so its position in the array is its id: D1, D2 …
+    """
+    if kind == "dependency":
+        return [f"D{index}" for index in range(1, len(list(entries)) + 1)]
+    key = "name" if kind == "pin" else "id"
+    return [
+        str(entry.get(key, ""))
+        for entry in entries
+        if isinstance(entry, Mapping) and entry.get(key)
+    ]
+
+
+def manifest_entry(
+    kind: str,
+    ident: str,
+    *,
+    title: str = "",
+    created: str = "",
+    name: str = "",
+    dependency_kind: str = "release",
+) -> str:
+    """Render the TOML fragment ``new <kind>`` appends to ``RESEARCH.toml``."""
+    title = title or "TODO"
+    if kind == "claim":
+        return f"""
+[[claim]]
+id = {_toml_str(ident)}
+rev = 1
+state = "draft"
+statement = {_toml_str(title)}
+falsifier = "TODO: the observation that would refute the statement."
+decision = "TODO: the rule that decides accept / refute / inconclusive."
+protocol = ""
+anchor = ""
+sha256 = ""
+supersedes = ""
+"""
+    if kind == "probe":
+        return f"""
+[[probe]]
+id = {_toml_str(ident)}
+subject = "thesis"
+question = {_toml_str(title)}
+state = "declared"
+result = ""
+evidence_sha256 = ""
+"""
+    if kind == "pin":
+        pin_name = name or "TODO_name"
+        return f"""
+[[data]]
+name = {_toml_str(pin_name)}
+collection = false
+sha256 = ""
+bytes = 0
+complete = false
+gaps = []
+fidelity = {_toml_str(title)}
+formats = {{}}
+parents = []
+producer = ""
+replicated = false
+verified = false
+remote = ""
+"""
+    if kind == "dependency":
+        return f"""
+[[requires]]
+kind = {_toml_str(dependency_kind)}
+repo = "TODO: github:owner/repo"
+release = "TODO: r1"
+sha256 = ""
+"""
+    if kind == "finding":
+        return f"""
+[[finding]]
+id = {_toml_str(ident)}
+run = "TODO: run id"
+claim = "TODO: C1@rev1"
+state = "provisional"
+tier = "proxy"
+statement = {_toml_str(title)}
+ablations = []
+sample = {{}}
+exclusions = []
+outputs = []
+"""
+    if kind == "verdict":
+        return f"""
+[[verdict]]
+id = {_toml_str(ident)}
+claim = "TODO: C1@rev1"
+state = "proposed"
+tier = "proxy"
+establishes = {_toml_str(title)}
+does_not_establish = "TODO: what the evidence cannot support."
+findings = []
+"""
+    if kind == "review":
+        return f"""
+[[review]]
+id = {_toml_str(ident)}
+subject = "TODO: claim, run or probe id"
+severity = "error"
+state = "open"
+note = {_toml_str(title)}
+"""
+    raise ScaffoldError(f"{kind!r} is not a manifest kind")
+
+
+def file_artifact(
+    kind: str,
+    ident: str,
+    *,
+    created: str,
+    title: str = "",
+    run_class: str = "exploratory",
+) -> tuple[str, str]:
+    """Return ``(relative path, text)`` for a kind that lives outside the manifest."""
+    if kind == "run":
+        path = f"runs/{ident}/manifest.toml"
+        text = f"""# Run skeleton: `python run.py ...` writes a complete record; `julian run record` indexes it.
+id = {_toml_str(ident)}
+class = {_toml_str(run_class)}
+claim = ""
+code_rev = "unknown"
+tree = "unknown"
+slice_sha256 = ""
+pins = []
+tier = "proxy"
+ablations = []
+outputs_sha256 = ""
+state = "recorded"
+verifies = ""
+supersedes = ""
+why = ""
+"""
+        return path, text
+    if kind == "release":
+        path = f"releases/{ident}.json"
+        payload = {
+            "id": ident,
+            "at": created,
+            "claims": [],
+            "artifact": "",
+            "manifests": {},
+            "readme_sha256": "",
+            "state": "draft",
+            "_note": "placeholder; `julian release publish` writes the immutable artifact",
+        }
+        return path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    if kind == "doc":
+        path = f"notes/{ident}-untitled.md"
+        text = f"""# {ident} — {title or "untitled"}
+
+<!-- Non-authoritative prose: the README is the only front page (PRD 7). -->
+"""
+        return path, text
+    raise ScaffoldError(f"{kind!r} is not a file kind")
+
+
+def created_today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()

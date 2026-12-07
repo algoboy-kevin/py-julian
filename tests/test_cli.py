@@ -36,9 +36,9 @@ VERBS = (
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
+#: ``init`` and ``new`` are implemented (W2-A) and are tested in
+#: ``tests/test_init_new.py``.
 STUBS = (
-    (("init", "demo"), "init"),
-    (("new", "claim"), "new"),
     (("freeze", "C1@1"), "freeze"),
     (("probe", "confirm", "P1"), "probe"),
     (("probe", "refute", "P1"), "probe"),
@@ -59,10 +59,8 @@ STUBS = (
     (("attach",), "attach"),
 )
 
-#: The card each stub must name (T2 card mapping).
+#: The card each remaining stub must name (T2 card mapping).
 CARDS = {
-    "init": "t_59e59396",
-    "new": "t_59e59396",
     "freeze": "t_db099b43",
     "probe": "t_db099b43",
     "pin": "t_0a449cbc",
@@ -200,7 +198,7 @@ def test_unimplemented_verbs_fail_closed_with_their_card(
     assert result.stdout == ""
 
 
-STUB_VERBS = tuple(verb for verb in VERBS if verb != "version")
+STUB_VERBS = tuple(verb for verb in VERBS if verb not in {"version", "init", "new"})
 
 
 @pytest.mark.parametrize("verb", STUB_VERBS)
