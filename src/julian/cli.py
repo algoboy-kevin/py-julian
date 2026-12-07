@@ -1355,7 +1355,19 @@ def reopen(reason: str) -> None:
     default=False,
     help="Print machine-readable JSON instead of Markdown.",
 )
-def catalog(paths: tuple[str, ...], out_dir: str | None, as_json: bool) -> None:
+@click.option(
+    "--for",
+    "for_name",
+    default=None,
+    metavar="NAME",
+    help="Resolve one repository by id, slug or a recorded alias.",
+)
+def catalog(
+    paths: tuple[str, ...],
+    out_dir: str | None,
+    as_json: bool,
+    for_name: str | None,
+) -> None:
     """Rebuild the derived index; report id collisions.
 
     The index is derived, never authored: deleting it and rebuilding must
@@ -1369,6 +1381,27 @@ def catalog(paths: tuple[str, ...], out_dir: str | None, as_json: bool) -> None:
     seed_path = templates.catalogue_path()
     roots = [Path(item) for item in paths] if paths else _catalog.seed(seed_path)
     built = _catalog.build(roots, seed_path)
+    if for_name is not None:
+        row, via_alias = _catalog.resolve(built, for_name)
+        if row is None:
+            click.echo(
+                f"CATALOG.UNKNOWN catalogue: no repository answers to {for_name!r};"
+                " check `julian catalog` and the alias you recorded",
+                err=True,
+            )
+            raise SystemExit(2)
+        if via_alias:
+            click.echo(
+                f"{for_name!r} is an old name for {row.id} ({row.slug})", err=True
+            )
+        built = _catalog.Catalogue(
+            rows=(row,),
+            diagnostics=tuple(
+                diagnostic
+                for diagnostic in built.diagnostics
+                if diagnostic.subject in (row.id, row.slug)
+            ),
+        )
     if out_dir is not None:
         _catalog.write(built, out_dir)
     click.echo(

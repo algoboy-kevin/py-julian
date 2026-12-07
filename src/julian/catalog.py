@@ -415,6 +415,7 @@ class Row:
     handover: str
     tags: tuple[tuple[str, tuple[str, ...]], ...]
     registered: bool
+    aliases: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -434,6 +435,7 @@ class Row:
             "handover": self.handover,
             "tags": {key: list(values) for key, values in self.tags},
             "registered": self.registered,
+            "aliases": list(self.aliases),
         }
 
 
@@ -569,7 +571,12 @@ def _tags(document: Mapping[str, Any]) -> tuple[tuple[str, tuple[str, ...]], ...
     return tuple(tags)
 
 
-def _row(root: Path, document: Mapping[str, Any], registered: bool) -> Row:
+def _row(
+    root: Path,
+    document: Mapping[str, Any],
+    registered: bool,
+    aliases: tuple[str, ...] = (),
+) -> Row:
     """One catalogue row, read from ``document`` (a ``RESEARCH.toml`` mapping)."""
     claims = _entries(document, "claim")
     verdicts = _entries(document, "verdict")
@@ -609,6 +616,7 @@ def _row(root: Path, document: Mapping[str, Any], registered: bool) -> Row:
         handover=_handover(root, document),
         tags=_tags(document),
         registered=registered,
+        aliases=aliases,
     )
 
 
@@ -644,6 +652,48 @@ def _clashes(rows: Iterable[Row]) -> list[Diagnostic]:
     return diagnostics
 
 
+def _seed_aliases(seed_path: str | os.PathLike[str] | None) -> dict[Path, tuple[str, ...]]:
+    """Each registered root's aliases, by resolved path.
+
+    ``alias`` may be one string or an array; the seed is the only place a name
+    that is no longer current can live, because a repository cannot record its
+    own former names without rewriting the history the alias protects.
+    """
+    if seed_path is None:
+        return {}
+    aliases: dict[Path, tuple[str, ...]] = {}
+    for root, entry in _seed_entries(seed_path).items():
+        value = entry.get("alias") if isinstance(entry, Mapping) else None
+        if isinstance(value, str):
+            names = (value,) if value else ()
+        elif isinstance(value, (list, tuple)):
+            names = tuple(str(item) for item in value if str(item))
+        else:
+            names = ()
+        aliases[Path(root).resolve()] = names
+    return aliases
+
+
+def resolve(catalogue: Catalogue, name: str) -> tuple[Row | None, bool]:
+    """The row a citation names, and whether it resolved through an alias.
+
+    Current identity wins over a recorded name, so an old citation can never
+    outrank a live one; failing an exact match both are tried case-insensitively,
+    because a citation written before a rename kept whatever case it was typed in.
+    """
+    lowered = name.lower()
+    for row in catalogue.rows:
+        if name in (row.id, row.slug):
+            return row, False
+    for row in catalogue.rows:
+        if lowered in (row.id.lower(), row.slug.lower()):
+            return row, False
+    for row in catalogue.rows:
+        if lowered in {alias.lower() for alias in row.aliases}:
+            return row, True
+    return None, False
+
+
 def build(
     roots: Iterable[str | os.PathLike[str]],
     seed_path: str | os.PathLike[str] | None = None,
@@ -657,9 +707,8 @@ def build(
     ``seed_path`` decides nothing but each row's ``registered`` flag; it is read,
     never written.
     """
-    resolved_seed = (
-        {Path(root).resolve() for root in seed(seed_path)} if seed_path is not None else set()
-    )
+    aliases_by_root = _seed_aliases(seed_path)
+    resolved_seed = set(aliases_by_root)
     rows: list[Row] = []
     diagnostics: list[Diagnostic] = []
     for root in roots:
@@ -669,7 +718,14 @@ def build(
         except CatalogError as error:
             diagnostics.append(error.diagnostic)
             continue
-        rows.append(_row(path, document, path.resolve() in resolved_seed))
+        rows.append(
+            _row(
+                path,
+                document,
+                path.resolve() in resolved_seed,
+                aliases_by_root.get(path.resolve(), ()),
+            )
+        )
     rows.sort(key=lambda row: (row.id, row.slug))
     diagnostics.extend(_clashes(rows))
     diagnostics.sort(key=Diagnostic.sort_key)
