@@ -30,7 +30,41 @@ schema version is separate and is named in every entry that touches it.
   the dependency graph linked.
 - Five questions remain open in DOC1 §16.
 
-Nothing in this section is implemented.
+**Implemented since the design was frozen**
+
+- **Schema-3 model and the single `tomlkit` seam.** `model.py` carries the eleven objects, their states
+  and lifecycles; `manifest.py` is the only module importing `tomlkit`, writes atomically, preserves
+  comments, reads run manifests with stdlib `tomllib`, and returns diagnostics instead of raising. An
+  AST test keeps `tomlkit` out of every other module.
+- **`res-v3` scaffold.** `init` in `--host github|hf|both`, `new` for every object kind, a hermetic
+  `run.py` that runs on the interpreter a user already has (3.9 verified) and refuses a confirmatory
+  run from a dirty tree. The scaffold writes `README.md` at the root and every other markdown under
+  `notes/`, creates no `docs/`, and refuses a david workspace.
+- **Hashing and the conformance fixture.** Streaming file and collection digests, canonical protocol
+  and slice locks, the four-field claim fingerprint, and a checked-in concluded repository whose every
+  digest the tests recompute from the bytes.
+- **Pins.** `pin add|verify|gaps` with collections, named gaps, fidelity, format digests, parent
+  lineage and a producer; a mismatch names the pin with both digests and both byte counts; invalidation
+  walks the lineage transitively; remote reads go through an injected fetcher and never write.
+- **Runs and the front page.** A run index that reports stale, dead, dirty-tree, claim-less and
+  bad-verification runs; the staged README contract enforced on the root README alone (`notes/` is
+  non-authoritative; a second `notes/README.md` is a doctor warning); handover freshness.
+- **Claims and probes.** `freeze` requires statement, falsifier, decision and a protocol lock, commits
+  the frozen body and anchors that commit; identical re-freeze is a no-op. A confirmed probe may be
+  refuted later and the refutation cascades to the runs, Findings and Verdicts it gated.
+- **Validation engine.** `evaluate(facts)` is pure and deterministic: the eight fail-closed rules of
+  PRD §6.4, the cascades, and `RUN.NO_MANIFEST` for a run the index lists whose record is gone.
+  `doctor` adds repository facts; `gate` answers a transition read-only.
+- **CLI.** `init`, `new`, `freeze`, `probe`, `pin`, `run record|verify`, `check`, `doctor` and `gate`
+  are wired. `run verify` records the link in the index and promotes the source run to `verified` — a
+  run manifest is never rewritten.
+- **Catalogue.** A deterministic index (`index.json`, `INDEX.md`) that reproduces byte-for-byte,
+  duplicate ids reported without picking a winner, and adoption that refuses a product workspace.
+- **RFAS corpus.** Nine features and nine specs behind the cards, requirements linked both ways, and
+  ten of twenty criteria passed with a quoted test line and `file:line` as evidence.
+- **Gates.** `david acceptance` runs only on PRs into `development`; the startup budget measures the
+  fastest of five runs and skips when the interpreter itself is slow; the manifest shape allows a
+  present-but-empty `fidelity` and an exploratory run with no claim.
 
 ## 0.1.0 — 2026-12-07
 
