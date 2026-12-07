@@ -360,14 +360,62 @@ def new_doc(title: str) -> None:
     _spawn("doc", title=title)
 
 
+def _claims_root(verb: str):
+    """The nearest enclosing julian repository, or a fail-closed exit 2."""
+    from pathlib import Path
+
+    here = Path.cwd()
+    for candidate in (here, *here.parents):
+        if (candidate / "RESEARCH.toml").is_file():
+            return candidate
+    click.echo(
+        f"{verb}: not a julian repository (no RESEARCH.toml here or above)", err=True
+    )
+    raise SystemExit(2)
+
+
+def _claims_report(verb: str, diagnostics) -> None:
+    """Print every diagnostic; errors go to stderr and exit 2, the rest to stdout.
+
+    A refutation's cascade is a declared consequence (``PROBE.CASCADE``, warning
+    severity), so it is printed and the command still succeeds; only an error —
+    a refusal to record a claim or a probe — exits 2.
+    """
+    failed = False
+    for diagnostic in diagnostics:
+        if diagnostic.is_error:
+            failed = True
+            click.echo(
+                f"{verb}: {diagnostic.code}: {diagnostic.subject}: {diagnostic.hint}",
+                err=True,
+            )
+        else:
+            click.echo(
+                f"{verb}: {diagnostic.code}: {diagnostic.subject}: {diagnostic.hint}"
+            )
+    if failed:
+        raise SystemExit(2)
+
+
 @main.command()
-@click.argument("claim", metavar="CLAIM@REV", required=False, default=None)
-def freeze(claim: str | None) -> None:
+@click.argument("claim", metavar="CLAIM@REV")
+@click.option(
+    "--protocol",
+    "protocol_path",
+    default="",
+    help="The evaluation protocol file (.json or .toml) to lock; required.",
+)
+def freeze(claim: str, protocol_path: str) -> None:
     """Freeze a Claim revision: require falsifier, decision rule and protocol; commit and write the anchor.
 
     Idempotent when the identical Claim is already frozen.
     """
-    _refuse("freeze")
+    from julian import claims
+
+    root = _claims_root("freeze")
+    diagnostics = claims.freeze(root, claim, protocol_path or None)
+    _claims_report("freeze", diagnostics)
+    click.echo(f"{claim} frozen")
 
 
 @main.group(invoke_without_command=True)
@@ -375,21 +423,48 @@ def freeze(claim: str | None) -> None:
 def probe(ctx: click.Context) -> None:
     """Record an apparatus result for a Claim: confirm or refute it."""
     if ctx.invoked_subcommand is None:
-        _refuse("probe")
+        click.echo("probe: a subcommand is required: confirm, refute", err=True)
+        raise SystemExit(2)
 
 
 @probe.command()
-@click.argument("id", required=False, default=None)
-def confirm(id: str | None) -> None:
+@click.argument("id")
+@click.option("--result", "result", required=True, help="The measured apparatus result.")
+@click.option(
+    "--evidence",
+    "evidence",
+    required=True,
+    type=click.Path(),
+    help="The file whose SHA-256 binds the result.",
+)
+def confirm(id: str, result: str, evidence: str) -> None:
     """Record a confirmation of <id>."""
-    _refuse("probe")
+    from julian import claims
+
+    root = _claims_root("probe confirm")
+    diagnostics = claims.probe_confirm(root, id, result, evidence)
+    _claims_report("probe confirm", diagnostics)
+    click.echo(f"{id} confirmed")
 
 
 @probe.command()
-@click.argument("id", required=False, default=None)
-def refute(id: str | None) -> None:
+@click.argument("id")
+@click.option("--result", "result", required=True, help="The measured apparatus result.")
+@click.option(
+    "--evidence",
+    "evidence",
+    required=True,
+    type=click.Path(),
+    help="The file whose SHA-256 binds the result.",
+)
+def refute(id: str, result: str, evidence: str) -> None:
     """Record a refutation of <id>; dependent objects are invalidated append-only."""
-    _refuse("probe")
+    from julian import claims
+
+    root = _claims_root("probe refute")
+    diagnostics = claims.probe_refute(root, id, result, evidence)
+    _claims_report("probe refute", diagnostics)
+    click.echo(f"{id} refuted")
 
 
 @main.group(invoke_without_command=True)
