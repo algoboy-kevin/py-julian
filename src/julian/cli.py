@@ -397,25 +397,131 @@ def refute(id: str | None) -> None:
 def pin(ctx: click.Context) -> None:
     """Record, verify or audit pins: single, collection or derived."""
     if ctx.invoked_subcommand is None:
-        _refuse("pin")
+        click.echo("pin: a subcommand is required: add, verify, gaps", err=True)
+        raise SystemExit(2)
+
+
+def _pin_root():
+    """The nearest enclosing julian repository, or a fail-closed exit 2."""
+    from pathlib import Path
+
+    here = Path.cwd()
+    for candidate in (here, *here.parents):
+        if (candidate / "RESEARCH.toml").is_file():
+            return candidate
+    click.echo("pin: not a julian repository (no RESEARCH.toml here or above)", err=True)
+    raise SystemExit(2)
+
+
+def _pin_report(verb: str, diagnostics) -> None:
+    """Print every diagnostic; errors go to stderr and exit 2, the rest to stdout.
+
+    A pin verb succeeds when the manifest can be trusted: warnings describe a
+    declared state (a partial capture, an unverified pin) and do not fail the
+    command, while any error does. Every line carries the code and the subject.
+    """
+    failed = False
+    for diagnostic in diagnostics:
+        if diagnostic.is_error:
+            failed = True
+            click.echo(
+                f"{verb}: {diagnostic.code}: {diagnostic.subject}: {diagnostic.hint}",
+                err=True,
+            )
+        else:
+            click.echo(f"{diagnostic.code}: {diagnostic.subject}: {diagnostic.hint}")
+    if failed:
+        raise SystemExit(2)
 
 
 @pin.command()
-def add() -> None:
-    """Record a pin and its parents."""
-    _refuse("pin")
+@click.argument("name")
+@click.option(
+    "--path",
+    "paths",
+    multiple=True,
+    required=True,
+    help="A member file relative to the repo root; repeat for a collection.",
+)
+@click.option("--fidelity", default="", help="Cadence and sampling limits (PRD 6.6).")
+@click.option(
+    "--parent",
+    "parents",
+    multiple=True,
+    help="Name of an existing pin this derived pin consumes; repeatable.",
+)
+@click.option("--producer", default="", help="Run id that produced a derived pin.")
+@click.option("--remote", default="", help="Where a copy lives; recorded, never written.")
+@click.option(
+    "--format-archive",
+    default="",
+    help="Archive-format member; record the digest pair with --format-working.",
+)
+@click.option(
+    "--format-working",
+    default="",
+    help="Working-format member; record the digest pair with --format-archive.",
+)
+def add(
+    name: str,
+    paths,
+    fidelity: str,
+    parents,
+    producer: str,
+    remote: str,
+    format_archive: str,
+    format_working: str,
+) -> None:
+    """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
+    from julian import pins
+
+    root = _pin_root()
+    diagnostics = pins.add(
+        root,
+        name,
+        paths,
+        fidelity=fidelity,
+        parents=parents,
+        producer=producer,
+        remote=remote,
+        format_archive=format_archive,
+        format_working=format_working,
+    )
+    _pin_report("pin add", diagnostics)
+    click.echo(f"{name} recorded in RESEARCH.toml")
 
 
 @pin.command(name="verify")
-def pin_verify() -> None:
+@click.argument("name")
+@click.option(
+    "--remote/--no-remote",
+    "check_remote",
+    default=False,
+    show_default=True,
+    help="Also re-hash the recorded remote: one read, never a write.",
+)
+def pin_verify(name: str, check_remote: bool) -> None:
     """Verify parents and local and remote bytes (the only network read)."""
-    _refuse("pin")
+    from julian import pins
+
+    root = _pin_root()
+    diagnostics = pins.verify(root, name, remote=check_remote)
+    _pin_report("pin verify", diagnostics)
+    where = "local and remote digests match" if check_remote else "local digests match"
+    click.echo(f"{name} verified: {where}")
 
 
 @pin.command()
-def gaps() -> None:
+@click.argument("name")
+def gaps(name: str) -> None:
     """List the gaps that keep a collection pin incomplete."""
-    _refuse("pin")
+    from julian import pins
+
+    root = _pin_root()
+    diagnostics = pins.gaps(root, name)
+    _pin_report("pin gaps", diagnostics)
+    if not diagnostics:
+        click.echo(f"{name}: complete, present and verified")
 
 
 @main.group(invoke_without_command=True)

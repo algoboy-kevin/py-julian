@@ -206,6 +206,31 @@ def test_entry_missing_required_key():
     assert codes(MINIMAL + "\n" + broken) == ["MANIFEST.MISSING"]
 
 
+def test_data_pin_may_record_an_empty_fidelity():
+    """Empty fidelity means "not recorded" and is legal; a magic string is not.
+
+    doctor warns on the empty one. The alternative — pin add writing
+    "not recorded" — puts a value in a provenance field that is
+    indistinguishable from a real one, which is the failure this tool exists to
+    prevent.
+    """
+    pin = (
+        '\n[[data]]\nname = "capture"\ncollection = false\nbytes = 10\n'
+        'complete = false\nfidelity = ""\nreplicated = false\nverified = false\n'
+        f'sha256 = "{HEX}"\n'
+    )
+    assert codes(MINIMAL + pin) == []
+
+
+def test_data_pin_still_requires_the_fidelity_key():
+    pin = (
+        '\n[[data]]\nname = "capture"\ncollection = false\nbytes = 10\n'
+        'complete = false\nreplicated = false\nverified = false\n'
+        f'sha256 = "{HEX}"\n'
+    )
+    assert codes(MINIMAL + pin) == ["MANIFEST.MISSING"]
+
+
 def test_sha256_must_be_sixty_four_lowercase_hex():
     broken = CLAIM.replace(f'sha256 = "{HEX}"', 'sha256 = "nothex"')
     assert codes(MINIMAL + "\n" + broken) == ["MANIFEST.SHA256"]
