@@ -39,13 +39,9 @@ VERBS = (
 #: ``init`` and ``new`` are implemented (W2-A) and are tested in
 #: ``tests/test_init_new.py``; ``pin`` is implemented (W3-A) and is tested in
 #: ``tests/test_pins.py``; ``freeze`` and ``probe`` are implemented (W4-A) and are
-#: tested in ``tests/test_claims_probes.py``.
+#: tested in ``tests/test_claims_probes.py``; ``run``, ``check``, ``doctor`` and
+#: ``gate`` are implemented (W5-A) and are tested in ``tests/test_check_doctor.py``.
 STUBS = (
-    (("run", "record"), "run"),
-    (("run", "verify"), "run"),
-    (("check",), "check"),
-    (("doctor",), "doctor"),
-    (("gate",), "gate"),
     (("release", "publish", "r1"), "release"),
     (("retire", "--reason", "done"), "retire"),
     (("reopen", "RES-001"), "reopen"),
@@ -191,11 +187,21 @@ def test_unimplemented_verbs_fail_closed_with_their_card(
     assert result.stdout == ""
 
 
-STUB_VERBS = tuple(
-    verb
-    for verb in VERBS
-    if verb not in {"version", "init", "new", "pin", "freeze", "probe"}
-)
+#: Verbs with a body, tested in their own file; the rest still answer with a card.
+IMPLEMENTED = {
+    "version",
+    "init",
+    "new",
+    "pin",
+    "freeze",
+    "probe",
+    "run",
+    "check",
+    "doctor",
+    "gate",
+}
+
+STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)
 
 
 @pytest.mark.parametrize("verb", STUB_VERBS)
