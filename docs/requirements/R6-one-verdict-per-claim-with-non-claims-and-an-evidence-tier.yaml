@@ -11,12 +11,12 @@ blocked: false
 criteria:
   - id: R6.1
     text: "Given a Claim with no non-claims section, when a Verdict is accepted, then it is refused."
-    state: not_run
-    evidence: ""
-    evidence_level: unit
+    state: passed
+    evidence: '"assert "non-claims" in _hints(diagnostics, "RELEASE.UNADJUDICATED_CLAIM")" -- tests/test_release_retire.py:244'
+    evidence_level: integration
   - id: R6.2
     text: "Given a Claim adjudicated as falsified, when the Thesis is concluded, then it counts as a completed outcome."
-    state: not_run
-    evidence: ""
-    evidence_level: unit
+    state: passed
+    evidence: '"assert (artifact, diagnostics) == ("releases/r1.json", [])" -- tests/test_release_retire.py:262'
+    evidence_level: integration
 body: ''
