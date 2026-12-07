@@ -328,9 +328,13 @@ years is the one that was validated — not whatever was edited afterwards.
 
 All research prose lives under `notes/` — the thesis note, finding prose, reviews, dated notes and
 `notes/HANDOVER.md` (the state document: resume sections, freshness against the latest run and
-Release). Only `README.md` sits at the root, because it is the front page on both hosts. None of the
-notes may carry the results section; the README is the only front page, and `docs/` never exists in a
-research repository (§2.3).
+Release). Only `README.md` sits at the root, because it is the front page on both hosts, and `docs/`
+never exists in a research repository (§2.3).
+
+`notes/` is **non-authoritative**: a finding note may report numbers and discuss results, and nothing
+in it is stage-checked — the contract below is enforced on the root `README.md` alone. The one thing
+notes may not do is become a second front page: a `notes/README.md` is a `doctor` warning
+(`README.DUPLICATE`), not a check failure.
 
 ## 8. The manifest {#manifest}
 
