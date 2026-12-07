@@ -1,0 +1,10 @@
+id: S3
+title: "Digest contract"
+summary: "How a file, a collection, a protocol and a slice are fingerprinted."
+state: implemented
+requirements: ["R3"]
+needs: ["S1"]
+paths: ["src/julian/hashing.py"]
+blocked: false
+body: |
+  Sorted NUL-joined collection digests over (relpath, size, digest); canonical protocol and slice locks; a four-field claim fingerprint over statement, falsifier, decision and protocol. Every digest in the fixture is recomputed by a test from the bytes.

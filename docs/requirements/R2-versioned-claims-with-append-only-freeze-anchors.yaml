@@ -5,7 +5,7 @@ rationale: "If a claim can be edited in place, or frozen only in rewritable meta
 priority: must
 phase: mvp
 state: in_progress
-features: ["F4"]
+features: ["F5"]
 needs: []
 blocked: false
 criteria:

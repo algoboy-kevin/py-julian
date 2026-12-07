@@ -1,0 +1,10 @@
+id: S8
+title: "CLI surface and budget contract"
+summary: "Which verbs exist, what an unimplemented one does, and what startup may cost."
+state: verified
+requirements: ["R10"]
+needs: ["S1", "S7"]
+paths: ["src/julian/cli.py"]
+blocked: false
+body: |
+  The closed verb list; an unimplemented verb exits 2 naming its card; exit 0 on success or warnings only. No analysis library at import time, and `julian --help` under 120 ms on an unloaded machine, measured as the fastest of five runs.

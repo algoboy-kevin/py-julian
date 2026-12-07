@@ -5,7 +5,7 @@ rationale: "Gating exploration behind a frozen claim drives workers off the tool
 priority: must
 phase: mvp
 state: in_progress
-features: ["F5"]
+features: ["F6"]
 needs: []
 blocked: false
 criteria:

@@ -1,0 +1,10 @@
+id: S11
+title: "Catalogue verbs contract"
+summary: "What the catalogue verbs print and what they refuse."
+state: draft
+requirements: ["R9"]
+needs: ["S10"]
+paths: ["src/julian/cli.py"]
+blocked: false
+body: |
+  Not yet written: the verbs must use the library rather than re-deriving it, refuse a product workspace, and never write outside the repository they are asked about.

@@ -1,0 +1,10 @@
+id: S12
+title: "attach contract"
+summary: "What attach records, and what it refuses to become."
+state: draft
+requirements: []
+needs: ["S1"]
+paths: ["src/julian/cli.py"]
+blocked: false
+body: |
+  Not yet written: metadata only, one locator per subject per system, no network, no bytes. The contract has to say what happens when the same subject is attached twice.

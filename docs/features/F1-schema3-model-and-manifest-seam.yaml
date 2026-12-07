@@ -1,0 +1,13 @@
+id: F1
+title: "The schema-3 model and the single tomlkit seam"
+layer: "core"
+state: shipped
+needs: []
+optional_needs: []
+specs: ["S1"]
+requirements: ["R10"]
+paths: ["src/julian/model.py", "src/julian/manifest.py", "tests/unit/test_manifest.py"]
+blocked: false
+body: |
+  Eleven objects with their states and lifecycles as pure data, and one module that owns every write: atomic, comment-preserving, `tomllib` for immutable run manifests, diagnostics returned rather than raised. An AST test keeps `tomlkit` out of every other module. The shape rules of PRD section 8 live here, including the three present-but-empty allowances — a pin's fidelity, an exploratory run's claim, a declared probe's result.
+  Built by card t_d7922b94.

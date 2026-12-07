@@ -1,0 +1,13 @@
+id: F13
+title: "The case matrix: every documented case enforced against the CLI"
+layer: "interface"
+state: shipped
+needs: ["F8", "F9"]
+optional_needs: []
+specs: ["S13"]
+requirements: ["R10"]
+paths: ["tests/test_use_cases_matrix.py", "notes/use-cases.md", "Makefile"]
+blocked: false
+body: |
+  One test per row of notes/use-cases.md, parametrised so a failure names the row, asserting exit codes rather than message substrings. Rows whose verb is a stub are asserted as stub behaviour, never skipped. It fails in both directions: when the surface regresses, and when the surface improves past a row that described a stub.
+  Built by card t_4bbc55ec.

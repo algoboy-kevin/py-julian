@@ -1,0 +1,10 @@
+id: S2
+title: "res-v3 scaffold contract"
+summary: "What init may write, in which host mode, and what it must refuse."
+state: verified
+requirements: ["R1"]
+needs: ["S1"]
+paths: ["src/julian/templates.py"]
+blocked: false
+body: |
+  README.md at the root; every other markdown under notes/; no docs/, no .david/, no AGENTS.md. Three host modes differ only in [host] plus the HF dataset card, not in the manifest. Refuses a product workspace and a non-empty directory. The runner is stdlib-only.

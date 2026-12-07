@@ -1,0 +1,13 @@
+id: F2
+title: "Scaffolding: a hermetic res-v3 repository, init in three host modes, new"
+layer: "scaffold"
+state: shipped
+needs: ["F1"]
+optional_needs: []
+specs: ["S2"]
+requirements: ["R1"]
+paths: ["src/julian/templates.py", "src/julian/gitops.py", "tests/test_init_new.py"]
+blocked: false
+body: |
+  `init` writes README.md at the root and every other markdown under notes/, creates no docs/ and no .david/, refuses a product workspace and a non-empty target, and mints the next free RES id. `new` appends one honest stub per kind and preserves comments. The scaffolded run.py is stdlib-only and runs on the interpreter the user already has.
+  Built by card t_59e59396.

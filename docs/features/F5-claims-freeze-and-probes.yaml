@@ -1,0 +1,13 @@
+id: F5
+title: "Claims: the protocol-locked freeze and append-only probes"
+layer: "method"
+state: in_progress
+needs: ["F1"]
+optional_needs: []
+specs: ["S5"]
+requirements: ["R2"]
+paths: ["src/julian/claims.py", "tests/test_claims_probes.py"]
+blocked: false
+body: |
+  A freeze requires the statement, the falsifier, the decision rule and a protocol lock, commits the frozen body and then tags that commit, so the anchor contains the freeze. Re-freezing an identical body is a no-op; a changed body is CLAIM.FROZEN_DIFFERS. A confirmed probe may be refuted later and the refutation cascades to what it gated; a refuted probe is terminal.
+  Built by card t_db099b43.

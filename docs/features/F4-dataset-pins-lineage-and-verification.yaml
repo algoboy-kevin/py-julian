@@ -1,0 +1,13 @@
+id: F4
+title: "Dataset pins with lineage, gaps and verification"
+layer: "data"
+state: in_progress
+needs: ["F1", "F3"]
+optional_needs: []
+specs: ["S4"]
+requirements: ["R3"]
+paths: ["src/julian/pins.py", "tests/test_pins.py"]
+blocked: false
+body: |
+  A pin is a file or a collection; `add`, `verify` and `gaps` are wired. Parents must exist and stay acyclic, invalidation walks the lineage transitively, and a mismatch names the pin with both digests and both byte counts. Remote verification reads through an injected fetcher and never writes. Empty fidelity means not recorded, never a magic string.
+  Built by card t_0a449cbc.

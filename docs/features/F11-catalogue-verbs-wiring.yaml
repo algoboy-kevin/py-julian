@@ -1,0 +1,13 @@
+id: F11
+title: "Wiring the catalogue verbs: catalog, adopt, alias"
+layer: "catalogue"
+state: planned
+needs: ["F10"]
+optional_needs: []
+specs: ["S11"]
+requirements: ["R9"]
+paths: ["src/julian/cli.py", "tests/test_catalog.py"]
+blocked: false
+body: |
+  The library exists; the verbs are still stubs. This feature is what makes `julian catalog`, `julian adopt --scan` and `julian alias` real, and it is where the catalogue stops being a module and becomes a command the user can run.
+  Built by card t_ee566be8.
