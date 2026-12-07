@@ -1,8 +1,9 @@
 """The ``julian`` command surface.
 
-This is the 0.1.0 scaffold: the entry point, the verbs and their contracts are
-fixed, the bodies are not written. Every verb exits 2 and names the kanban card
-that implements it, so nothing here can be mistaken for working software.
+This is the v3 command surface. The entry point, the verbs and their contracts
+are fixed; the bodies arrive with their cards. Every verb that is not
+implemented exits 2 and names the kanban card that implements it, so nothing
+here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — sixteen, plus the read-only
 ``gate`` — and adding another is a PRD change, not a flag. ``sync`` is the one
@@ -599,24 +600,444 @@ def gaps(name: str) -> None:
         click.echo(f"{name}: complete, present and verified")
 
 
+#: The run classes a manifest may declare (PRD §6.3). Mirrors ``julian.model``;
+#: kept literal here so importing the CLI stays cheap.
+RUN_CLASSES = ("exploratory", "confirmatory", "verification")
+
+#: The ``[[run]]`` mirror fields ``run record`` copies, in the PRD §8 order.
+RUN_MIRROR_KEYS = (
+    "id",
+    "class",
+    "claim",
+    "code_rev",
+    "tree",
+    "slice_sha256",
+    "pins",
+    "tier",
+    "ablations",
+    "outputs_sha256",
+    "outputs",
+    "state",
+    "verifies",
+    "supersedes",
+    "why",
+)
+
+#: Run states a verification run may bind to: a *completed* confirmatory run.
+RUN_COMPLETE_STATES = ("recorded", "verified")
+
+#: The transitions ``gate`` prints a verdict for (PRD §9). Mirrors
+#: ``julian.validate.TRANSITIONS``; literal so no engine import happens at load.
+GATE_TRANSITIONS = ("freeze", "verify", "release", "retire")
+
+
+def _diagnostic_line(diagnostic) -> str:
+    """``CODE subject: hint`` — the one line shape ``check``/``doctor`` print."""
+    if diagnostic.subject:
+        return f"{diagnostic.code} {diagnostic.subject}: {diagnostic.hint}"
+    return f"{diagnostic.code}: {diagnostic.hint}"
+
+
+def _print_diagnostics(diagnostics) -> bool:
+    """Print every diagnostic; return whether any of them is an error.
+
+    Errors go to stderr, warnings and notes to stdout, so a caller can pipe
+    either stream. Nothing is printed for a clean pass.
+    """
+    failed = False
+    for diagnostic in diagnostics:
+        if diagnostic.is_error:
+            failed = True
+            click.echo(_diagnostic_line(diagnostic), err=True)
+        else:
+            click.echo(_diagnostic_line(diagnostic))
+    return failed
+
+
+def _moment(value):
+    """Return an ISO-8601 timestamp as an aware UTC datetime, or ``None``."""
+    import datetime as _dt
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        moment = _dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=_dt.timezone.utc)
+    return moment.astimezone(_dt.timezone.utc)
+
+
+def _indexed_run_ids(document) -> list[str]:
+    """The run ids already mirrored in ``[[run]]``, in file order."""
+    entries = document.get("run")
+    if not hasattr(entries, "__iter__"):
+        return []
+    return [str(entry.get("id") or "").strip() for entry in entries]
+
+
+def _mirror_entry(document, run_id: str) -> dict:
+    """The ``[[run]]`` mirror for one run manifest, copying only what it declares."""
+    entry: dict = {"id": run_id}
+    for key in RUN_MIRROR_KEYS:
+        if key == "id":
+            continue
+        if key in document:
+            entry[key] = document[key]
+    return entry
+
+
+def _run_manifest_target(root, run_dir: str | None):
+    """Resolve ``RUN_DIR`` to a ``manifest.toml`` path; ``None`` when not given."""
+    from pathlib import Path
+
+    from julian import runs
+
+    if not run_dir:
+        return None
+    candidate = Path(run_dir)
+    if not candidate.is_absolute():
+        candidate = Path(root) / candidate
+    if candidate.is_dir():
+        return candidate / runs.RUN_MANIFEST
+    return candidate
+
+
+def _newest_unindexed(root, indexed: set[str]):
+    """The newest ``(run id, manifest path)`` whose id is not yet indexed."""
+    from julian import manifest, runs
+
+    best = None
+    for directory in runs.discover(root):
+        if directory in indexed:
+            continue
+        path = runs.run_manifest_path(root, directory)
+        document, problems = manifest.read_run_manifest(path)
+        if problems:
+            continue
+        run_id = str(document.get("id") or directory).strip()
+        if not run_id or run_id in indexed:
+            continue
+        moment = _moment(document.get("recorded"))
+        try:
+            fallback = path.stat().st_mtime
+        except OSError:
+            continue
+        key = moment.timestamp() if moment is not None else fallback
+        if best is None or key > best[0]:
+            best = (key, run_id, path)
+    return None if best is None else (best[1], best[2])
+
+
 @main.group(invoke_without_command=True)
 @click.pass_context
 def run(ctx: click.Context) -> None:
     """Index a run from its manifest, or attach a verification run to it."""
     if ctx.invoked_subcommand is None:
-        _refuse("run")
+        click.echo("run: a subcommand is required: record, verify", err=True)
+        raise SystemExit(2)
 
 
 @run.command()
-def record() -> None:
-    """Index a run from its manifest."""
-    _refuse("run")
+@click.argument("run_dir", required=False, default=None, metavar="[RUN_DIR]")
+def record(run_dir: str | None) -> None:
+    """Index a run from its manifest into the manifest's [[run]] mirror.
+
+    Recorded once, from runs/<id>/manifest.toml (default: the newest run
+    directory no [[run]] entry names). Idempotent when the mirror already holds
+    the same record; a changed record for an indexed id is refused
+    (RUN.IMMUTABLE) because a run record is append-only (PRD 6.3, 8).
+    """
+    from julian import manifest
+    from julian.model import Diagnostic
+
+    root = _claims_root("run record")
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    if document is None:
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+
+    indexed = set(_indexed_run_ids(document))
+    target = _run_manifest_target(root, run_dir)
+    if target is None:
+        found = _newest_unindexed(root, indexed)
+        if found is None:
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "RUN.UNKNOWN",
+                        "error",
+                        subject="runs/",
+                        hint=(
+                            "no unindexed run directory: every runs/<id>/manifest.toml"
+                            " is already indexed in RESEARCH.toml"
+                        ),
+                    )
+                ]
+            )
+            raise SystemExit(2)
+        run_id, target = found
+        run_document, run_problems = manifest.read_run_manifest(target)
+    else:
+        if not target.is_file():
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "RUN.UNKNOWN",
+                        "error",
+                        subject=str(run_dir),
+                        hint=f"no run manifest at {target}; a run is indexed from its manifest",
+                    )
+                ]
+            )
+            raise SystemExit(2)
+        run_document, run_problems = manifest.read_run_manifest(target)
+        if run_problems:
+            _print_diagnostics(run_problems)
+            raise SystemExit(2)
+        run_id = str(
+            run_document.get("id") or target.parent.name or ""
+        ).strip()
+
+    run_class = str(run_document.get("class") or "").strip()
+    if run_class not in RUN_CLASSES:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.BAD_CLASS",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"class is {run_class or 'unset'!r}; a run class is"
+                        " exploratory, confirmatory or verification (PRD §6.3)"
+                    ),
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    entry = _mirror_entry(run_document, run_id)
+    entries = document.get("run")
+    existing = None
+    if hasattr(entries, "__iter__"):
+        for candidate in entries:
+            if str(candidate.get("id") or "").strip() == run_id:
+                existing = candidate
+                break
+
+    if existing is not None:
+        same = manifest.digest_ready({key: existing.get(key) for key in entry}) == (
+            manifest.digest_ready(entry)
+        )
+        if same:
+            click.echo(f"{run_id} already indexed in RESEARCH.toml")
+            return
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.IMMUTABLE",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"RESEARCH.toml already indexes {run_id} with a different"
+                        f" record; a run record is append-only, so runs/{run_id}/"
+                        "manifest.toml is the record and the mirror cannot be rewritten"
+                        " (PRD §8)"
+                    ),
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    manifest.array_of_tables(document, "run").append(entry)
+    manifest.dump(document, root / "RESEARCH.toml")
+    click.echo(f"{run_id} indexed in RESEARCH.toml")
 
 
 @run.command(name="verify")
-def run_verify() -> None:
-    """Attach a verification run to exactly one source run."""
-    _refuse("run")
+@click.argument("run_id")
+@click.option(
+    "--verifies",
+    "source",
+    required=True,
+    help="Run id of the completed confirmatory run this verification re-runs.",
+)
+def run_verify(run_id: str, source: str) -> None:
+    """Attach a verification run to exactly one completed confirmatory run.
+
+    Refuses a run that is not a verification run (RUN.BAD_CLASS), a source that
+    is not a completed confirmatory run, a self-reference and a second link
+    (RUN.VERIFIES). Re-linking the same source is a no-op.
+    """
+    from julian import manifest, runs
+    from julian.model import Diagnostic
+
+    root = _claims_root("run verify")
+    target = runs.run_manifest_path(root, run_id)
+    if not target.is_file():
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.UNKNOWN",
+                    "error",
+                    subject=run_id,
+                    hint=f"no run manifest at {target}",
+                )
+            ]
+        )
+        raise SystemExit(2)
+    document, problems = manifest.read_run_manifest(target)
+    if problems:
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+
+    failed: list = []
+    run_class = str(document.get("class") or "").strip()
+    if run_class != "verification":
+        failed.append(
+            Diagnostic(
+                "RUN.BAD_CLASS",
+                "error",
+                subject=run_id,
+                hint=(
+                    f"class is {run_class or 'unset'!r}; only a verification run"
+                    " binds to a source run (PRD §6.3)"
+                ),
+            )
+        )
+        _print_diagnostics(failed)
+        raise SystemExit(2)
+
+    wanted = str(source or "").strip()
+    if wanted == run_id:
+        failed.append(
+            Diagnostic(
+                "RUN.VERIFIES",
+                "error",
+                subject=run_id,
+                hint="a verification run cannot verify itself; it binds to a confirmatory run",
+            )
+        )
+    elif not wanted:
+        failed.append(
+            Diagnostic(
+                "RUN.VERIFIES",
+                "error",
+                subject=run_id,
+                hint="no source run named; a verification run binds to exactly one confirmatory run",
+            )
+        )
+
+    existing = str(document.get("verifies") or "").strip()
+    if failed:
+        _print_diagnostics(failed)
+        raise SystemExit(2)
+
+    source_path = runs.run_manifest_path(root, wanted)
+    if not source_path.is_file():
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.VERIFIES",
+                    "error",
+                    subject=run_id,
+                    hint=f"verifies {wanted!r}, which is not a run in this repository",
+                )
+            ]
+        )
+        raise SystemExit(2)
+    source_document, source_problems = manifest.read_run_manifest(source_path)
+    if source_problems:
+        _print_diagnostics(source_problems)
+        raise SystemExit(2)
+
+    source_class = str(source_document.get("class") or "").strip()
+    source_state = str(source_document.get("state") or "").strip()
+    if source_class != "confirmatory":
+        failed.append(
+            Diagnostic(
+                "RUN.VERIFIES",
+                "error",
+                subject=run_id,
+                hint=(
+                    f"{wanted} is class {source_class or 'unset'!r}; a verification"
+                    " run binds to a confirmatory one (PRD §6.3)"
+                ),
+            )
+        )
+    elif source_state not in RUN_COMPLETE_STATES:
+        failed.append(
+            Diagnostic(
+                "RUN.VERIFIES",
+                "error",
+                subject=run_id,
+                hint=(
+                    f"{wanted} is {source_state or 'stateless'}; only a recorded or"
+                    " verified confirmatory run can be re-run"
+                ),
+            )
+        )
+    if existing and existing != wanted:
+        failed.append(
+            Diagnostic(
+                "RUN.VERIFIES",
+                "error",
+                subject=run_id,
+                hint=(
+                    f"runs/{run_id} already verifies {existing}; a verification run"
+                    " binds to exactly one source run"
+                ),
+            )
+        )
+    if failed:
+        _print_diagnostics(failed)
+        raise SystemExit(2)
+
+    if existing == wanted:
+        click.echo(f"{run_id} already verifies {wanted}")
+        return
+
+    writable, problems = manifest.load(target)
+    if writable is None:
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+    manifest.set_value(writable, "verifies", wanted)
+    manifest.dump(writable, target)
+
+    research, problems = manifest.load(root / "RESEARCH.toml")
+    if research is not None:
+        entries = research.get("run")
+        if hasattr(entries, "__iter__"):
+            for entry in entries:
+                if str(entry.get("id") or "").strip() == run_id:
+                    entry["verifies"] = wanted
+                    manifest.dump(research, root / "RESEARCH.toml")
+                    break
+
+    click.echo(f"{run_id} verifies {wanted}")
+
+
+def _diagnostics_payload(diagnostics, **extra) -> dict:
+    """The ``--json`` shape: counts, the boolean verdict and every diagnostic."""
+    errors = sum(1 for diagnostic in diagnostics if diagnostic.is_error)
+    payload = {
+        "ok": errors == 0,
+        "errors": errors,
+        "warnings": len(diagnostics) - errors,
+        "diagnostics": [
+            {
+                "code": diagnostic.code,
+                "severity": diagnostic.severity,
+                "subject": diagnostic.subject,
+                "hint": diagnostic.hint,
+            }
+            for diagnostic in diagnostics
+        ],
+    }
+    payload.update(extra)
+    return payload
 
 
 @main.command()
@@ -624,22 +1045,175 @@ def run_verify() -> None:
 def check(as_json: bool) -> None:
     """Fail closed: the manifest, its pins and its runs are internally consistent.
 
-    Exit 0 clean, 2 on any finding.
+    Exit 0 clean or warnings only, 2 on any error.
     """
-    _refuse("check")
+    import json
+
+    from julian import validate
+
+    root = _claims_root("check")
+    diagnostics = validate.check(root)
+    if as_json:
+        payload = _diagnostics_payload(diagnostics)
+        click.echo(json.dumps(payload, sort_keys=True))
+        raise SystemExit(0 if payload["ok"] else 2)
+    failed = _print_diagnostics(diagnostics)
+    if failed:
+        raise SystemExit(2)
+
+
+def _doctor_facts(root, facts) -> tuple[dict, list[str]]:
+    """The repository facts ``doctor`` adds to the rule diagnostics.
+
+    Run count and the age of the oldest recorded run, pin count and how many
+    are unverified, the README stage the manifest's thesis implies plus its
+    stage-check codes, and handover freshness (PRD §9, §7, §6.3).
+    """
+    import datetime as _dt
+
+    from julian import readme
+
+    now = _dt.datetime.now(_dt.timezone.utc)
+    oldest_id = ""
+    oldest_age: _dt.timedelta | None = None
+    for run_id in sorted(facts.runs):
+        moment = _moment(facts.runs[run_id].get("recorded"))
+        if moment is None:
+            continue
+        age = now - moment
+        if oldest_age is None or age > oldest_age:
+            oldest_age = age
+            oldest_id = run_id
+
+    pins = facts.entries("data")
+    unverified: list[str] = []
+    for entry in pins:
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        if entry.get("verified") and facts.pin_checks.get(name) == "match":
+            continue
+        unverified.append(name)
+
+    thesis = str(facts.manifest.get("thesis") or "").strip()
+    stage = readme.STAGE_BY_THESIS.get(thesis, "")
+    stage_diagnostics = readme.stage_check(
+        facts.readme,
+        thesis,
+        facts.entries("claim"),
+        facts.entries("verdict"),
+        facts.entries("finding"),
+    )
+    handover = readme.handover_freshness(root, facts.manifest, facts.readme)
+
+    age_hours = (
+        None if oldest_age is None else round(oldest_age.total_seconds() / 3600, 1)
+    )
+    payload = {
+        "runs": {"count": len(facts.runs), "oldest": oldest_id, "oldest_age_hours": age_hours},
+        "pins": {
+            "count": len(pins),
+            "unverified": len(unverified),
+            "unverified_names": unverified,
+        },
+        "readme": {
+            "thesis": thesis,
+            "stage": stage,
+            "check": [diagnostic.code for diagnostic in stage_diagnostics],
+        },
+        "handover": {
+            "fresh": not handover,
+            "codes": [diagnostic.code for diagnostic in handover],
+        },
+    }
+
+    lines = [
+        (
+            f"runs: {len(facts.runs)} recorded; oldest {oldest_id}, {age_hours:.1f} h old"
+            if oldest_id
+            else f"runs: {len(facts.runs)} recorded"
+        ),
+        (
+            f"pins: {len(pins)} recorded; {len(unverified)} unverified"
+            + (f" ({', '.join(unverified)})" if unverified else "")
+        ),
+        (
+            f"readme: stage {stage} (thesis {thesis!r}); stage check: "
+            + (
+                ", ".join(sorted({d.code for d in stage_diagnostics}))
+                if stage_diagnostics
+                else "clean"
+            )
+        ),
+        (
+            "handover: fresh"
+            if not handover
+            else "handover: stale ("
+            + ", ".join(sorted({d.code for d in handover}))
+            + ")"
+        ),
+    ]
+    return payload, lines
 
 
 @main.command()
 @click.option("--json", "as_json", is_flag=True, default=False, help="Machine-readable output.")
 def doctor(as_json: bool) -> None:
-    """Report what check cannot: unmanaged files, template drift, single-copy evidence."""
-    _refuse("doctor")
+    """Report what check cannot: unmanaged files, template drift, single-copy evidence.
+
+    Prints the repository facts (runs, pins, README stage, handover) alongside
+    the doctor rules. Warnings never fail: exit 2 only when doctor reports an
+    error.
+    """
+    import json
+
+    from julian import validate
+
+    root = _claims_root("doctor")
+    facts, problems = validate.load_facts(root)
+    if facts is None:
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+    diagnostics = list(problems)
+    diagnostics.extend(validate.doctor(facts))
+    facts_payload, facts_lines = _doctor_facts(root, facts)
+    if as_json:
+        payload = _diagnostics_payload(diagnostics, facts=facts_payload)
+        click.echo(json.dumps(payload, sort_keys=True))
+        raise SystemExit(0 if payload["ok"] else 2)
+    for line in facts_lines:
+        click.echo(line)
+    failed = _print_diagnostics(diagnostics)
+    if failed:
+        raise SystemExit(2)
 
 
 @main.command()
-def gate() -> None:
-    """Print the verdict for a transition without performing it (read-only)."""
-    _refuse("gate")
+@click.argument("transition", type=click.Choice(list(GATE_TRANSITIONS)))
+@click.argument("object", required=False, default=None)
+def gate(transition: str, object: str | None) -> None:
+    """Print the verdict for a transition without performing it (read-only).
+
+    TRANSITION is freeze, verify, release or retire; OBJECT names the subject
+    you are asking about. The gate reads the repository and prints "pass"
+    (exit 0) or every blocking diagnostic (exit 2): it writes nothing, commits
+    nothing and tags nothing. The verdict is repo-wide — an object cannot
+    narrow it — because the engine's rule set is per transition, not per
+    object.
+    """
+    from julian import validate
+
+    root = _claims_root("gate")
+    facts, problems = validate.load_facts(root)
+    if facts is None:
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+    blocking = validate.gate(facts, transition)
+    if not blocking:
+        click.echo("pass" + (f": {transition} {object}" if object else ""))
+        return
+    _print_diagnostics(blocking)
+    raise SystemExit(2)
 
 
 @main.group(invoke_without_command=True)
