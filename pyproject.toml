@@ -1,0 +1,34 @@
+[project]
+name = "py-julian"
+version = "0.1.0"
+description = "Per-repository research theses with enforced structure: scaffold, check, catalogue. A david-style CLI for research repos."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Kevin" }]
+keywords = ["research", "reproducibility", "provenance", "cli", "david"]
+
+dependencies = [
+  "click>=8.1",
+  "tomlkit>=0.12",
+]
+
+[project.scripts]
+julian = "julian.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/algoboy-kevin/py-julian"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/julian"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
