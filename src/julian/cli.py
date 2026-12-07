@@ -27,7 +27,8 @@ EPILOG = (
 )
 
 #: The closed v3 verb surface (PRD §9) and the kanban card that owns each
-#: remaining stub. ``init`` and ``new`` are implemented (W2-A) and are gone.
+#: remaining stub. ``init`` and ``new`` are implemented (W2-A) and are gone;
+#: ``release``, ``retire`` and ``reopen`` are implemented (W6-A).
 CARDS: dict[str, str] = {
     "freeze": "t_db099b43",
     "probe": "t_db099b43",
@@ -36,9 +37,6 @@ CARDS: dict[str, str] = {
     "check": "t_1c12cb0a",
     "doctor": "t_1c12cb0a",
     "gate": "t_1c12cb0a",
-    "release": "t_ba46b0e7",
-    "retire": "t_ba46b0e7",
-    "reopen": "t_ba46b0e7",
     "catalog": "t_402b1456",
     "adopt": "t_402b1456",
     "alias": "t_ee566be8",
@@ -1272,30 +1270,76 @@ def gate(transition: str, object: str | None) -> None:
 @main.group(invoke_without_command=True)
 @click.pass_context
 def release(ctx: click.Context) -> None:
-    """Publish a Release; the gate is read-only until then."""
+    """Publish a Release: gate on durability, then write the immutable record."""
     if ctx.invoked_subcommand is None:
-        _refuse("release")
+        click.echo("release: a subcommand is required: publish", err=True)
+        raise SystemExit(2)
 
 
 @release.command()
-@click.argument("id", required=False, default=None)
-def publish(id: str | None) -> None:
-    """Gate on durability, digests, verdicts and README; write the immutable artifact."""
-    _refuse("release")
+@click.argument("release_id", metavar="ID")
+@click.option(
+    "--durable-output",
+    "durable_outputs",
+    multiple=True,
+    metavar="SHA256",
+    help=(
+        "Digest of a Finding output already copied to the artifact host; "
+        "repeatable. When given at all, every cited output not named here is "
+        "reported as local-only."
+    ),
+)
+def publish(release_id: str, durable_outputs: tuple[str, ...]) -> None:
+    """Gate on durability, digests, verdicts and README; write the immutable artifact.
+
+    Writes ``releases/<ID>.json`` and records ``[[release]]`` in the manifest —
+    locally only. No push, no tag, no remote call (PRD §9). Exit 0 and print the
+    artifact path, or exit 2 with every refusal.
+    """
+    from julian import release as releases
+
+    root = _claims_root("release publish")
+    artifact, diagnostics = releases.publish(
+        root, release_id, durable_outputs=durable_outputs or None
+    )
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(artifact)
 
 
 @main.command()
-@click.option("--reason", default="", help="Why the Thesis is retired.")
+@click.option("--reason", required=True, help="Why the Thesis is retired.")
 def retire(reason: str) -> None:
-    """Gate on final Release and verified pins; mark the Thesis read-only."""
-    _refuse("retire")
+    """Gate on a final Release and durable pins; mark the Thesis retired.
+
+    Refuses without a published Release (RETIRE.NO_RELEASE) or while any pin is
+    single-copy (RETIRE.SINGLE_COPY_PIN). Deletes nothing: the artifact, the
+    runs and the data all stay where they are.
+    """
+    from julian import release as releases
+
+    root = _claims_root("retire")
+    state, diagnostics = releases.retire(root, reason)
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(f"thesis {state}")
 
 
 @main.command()
-@click.argument("id", required=False, default=None)
-def reopen(id: str | None) -> None:
-    """Return a concluded or retired Thesis to active, appending history."""
-    _refuse("reopen")
+@click.option("--reason", required=True, help="Why the Thesis is reopened.")
+def reopen(reason: str) -> None:
+    """Return a concluded or retired Thesis to active, appending history.
+
+    Refuses anything that is not closed (REOPEN.NOT_CLOSED). The transition is
+    appended to the Handover: the conclusion it reverses is never rewritten.
+    """
+    from julian import release as releases
+
+    root = _claims_root("reopen")
+    state, diagnostics = releases.reopen(root, reason)
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(f"thesis {state}")
 
 
 @main.command()
