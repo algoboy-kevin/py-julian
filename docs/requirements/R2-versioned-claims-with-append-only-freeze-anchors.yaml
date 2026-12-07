@@ -1,0 +1,22 @@
+id: R2
+title: "Versioned claims with append-only freeze anchors"
+statement: "Every Claim is a numbered proposition with a falsifier and a decision rule; it can be revised only by a new revision, and each frozen revision is anchored in append-only history."
+rationale: "If a claim can be edited in place, or frozen only in rewritable metadata, an agent can reshape the hypothesis after seeing the numbers."
+priority: must
+phase: mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R2.1
+  text: "Given a frozen Claim, when its body is edited and the repository checked, then the check fails and names the anchor, not the file."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R2.2
+  text: "Given a Claim revision, when it is superseded, then the earlier revision and its anchor remain resolvable."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''

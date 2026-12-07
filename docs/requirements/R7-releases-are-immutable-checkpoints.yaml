@@ -1,0 +1,22 @@
+id: R7
+title: "Releases are immutable checkpoints"
+statement: "A Release freezes the Claims, confirmatory runs, attested findings, accepted verdicts and verified pins at a decision boundary; dependencies may point only at a Release."
+rationale: "Downstream work that pins a moving state drifts silently, and a retraction has no target."
+priority: must
+phase: mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R7.1
+  text: "Given an unverified pin, when a Release is published, then it is refused."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R7.2
+  text: "Given a published Release, when a later review invalidates a run, then the Release becomes retracted or is superseded, and is never edited in place."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''

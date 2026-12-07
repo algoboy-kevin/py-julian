@@ -1,0 +1,22 @@
+id: R10
+title: "A cheap, fail-closed CLI that cannot pretend"
+statement: "The CLI imports no analysis library, starts in under 120 ms, and any verb that is declared but unimplemented exits non-zero naming the work that implements it."
+rationale: "A heavy CLI recreates the platform this replaces; a verb that succeeds without doing its work teaches workers to trust nothing."
+priority: must
+phase: mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R10.1
+  text: "Given the installed CLI, when help is requested, then no analysis library is imported."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R10.2
+  text: "Given an unimplemented verb, when it is invoked, then the exit code is 2 and the output names the card that implements it."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''
