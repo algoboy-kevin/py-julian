@@ -150,5 +150,6 @@ after adjudication (C5) is allowed but its propagation is unspecified until impl
 | K5 | a repository is moved to another host after publication | recorded as an alias; pins still verify against the artifact host, which did not move | `alias` | settled |
 | K6 | an agent tries `julian sync` from habit | no such verb; the surface is closed and the error names the out-of-scope rule | — | settled (§2.2) |
 | K7 | someone scaffolds a Thesis into a repo that already has `.david/` | refused, exit 2: two governance models, two `DOC1`s and two front pages cannot share a tree | `init` | settled (§2.3) |
-| K8 | a scaffold grows a `docs/requirements/` or `AGENTS.md` | never written by julian; those are david's, and `doctor` treats their presence as a boundary violation | `doctor` | settled (§2.3) |
+| K8 | a scaffold grows a `docs/` directory, a `.david/` or an `AGENTS.md` | never written by julian: `docs/` is david's namespace, and `doctor` treats its presence as a boundary violation | `doctor` | settled (§2.3) |
+| K9 | a research repo needs somewhere to put the thesis note and the handover | `notes/`: every markdown file except the root `README.md` lives there, so the two tools never share a directory | `init`, `new doc` | settled (§2.3, §7) |
 

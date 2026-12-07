@@ -156,3 +156,10 @@ carries one extra acceptance line and T8's `doctor` reports a `.david/` director
 violation. Why: `.david/` and julian's `DOC1` share an id space, both claim `README.md` as a front page,
 and `david doctor` reports a julian-shaped scaffold as an unmanaged document (measured on a scratch
 repo) — two tools, one tree, two contradictory verdicts.
+
+2. **Research prose lives under `notes/`, never `docs/`** (owner ruling, 2026-12-07; PRD §2.3, §7,
+   decision 25). The T3 template writes `notes/thesis.md` and `notes/HANDOVER.md`, not
+   `docs/thesis.md` and a root `HANDOVER.md`; the T4 fixture carries `notes/finding-f1.md`; the
+   scaffold creates no `docs/` directory at all. `README.md` is the sole root markdown, because
+   GitHub renders it and a HuggingFace dataset card must be the root README. Why: `docs/` is david's
+   namespace, so the two tools differ in directory convention as well as in object model.
