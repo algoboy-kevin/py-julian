@@ -5,7 +5,7 @@ rationale: "This is the measured failure: a workspace retired and took the findi
 priority: must
 phase: mvp
 state: approved
-features: ["F9"]
+features: ["F14"]
 needs: []
 blocked: false
 criteria:

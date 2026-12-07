@@ -1,0 +1,10 @@
+id: S14
+title: "Release, retirement and reopen contract"
+summary: "The publication gate, the durability bar, and reopen."
+state: implemented
+requirements: ["R6", "R7", "R8"]
+needs: ["S7", "S10"]
+paths: ["src/julian/release.py"]
+blocked: false
+body: |
+  Publication gates on verified pins, durable outputs, adjudicated claims, manifest digests, the README stage, blocking Reviews and handover freshness, reporting every blocker at once. An id is never republished with different bytes. Retirement requires a published Release and replicated pins, names the offending pin, and deletes nothing; reopen appends to the history.

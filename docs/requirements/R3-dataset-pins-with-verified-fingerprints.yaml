@@ -5,7 +5,7 @@ rationale: "A run that cannot prove its inputs cannot be re-derived, which is th
 priority: must
 phase: mvp
 state: in_progress
-features: ["F3"]
+features: ["F3", "F4"]
 needs: []
 blocked: false
 criteria:

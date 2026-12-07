@@ -1,0 +1,13 @@
+id: F8
+title: "The closed CLI surface and the startup budget"
+layer: "interface"
+state: shipped
+needs: ["F1", "F7"]
+optional_needs: []
+specs: ["S8"]
+requirements: ["R10"]
+paths: ["src/julian/cli.py", "tests/test_budget.py", "tests/test_cli.py"]
+blocked: false
+body: |
+  Every verb the PRD allows exists in the parser and nothing else does: no `sync`, no `push`, no latent verb. An unimplemented verb exits 2 and names its card, so the surface never pretends. The budget test measures the fastest of five cold runs and skips only when the interpreter itself is slow.
+  Built by card t_c1e1868b.

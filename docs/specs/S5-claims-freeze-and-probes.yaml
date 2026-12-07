@@ -1,6 +1,6 @@
-id: S4
+id: S5
 title: "Freeze and probe contract"
-summary: "The protocol lock, the anchor and the refutation cascade."
+summary: "The protocol lock, the anchor, and the refutation cascade."
 state: implemented
 requirements: ["R2"]
 needs: ["S1"]

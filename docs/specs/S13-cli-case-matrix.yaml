@@ -1,0 +1,10 @@
+id: S13
+title: "Case matrix contract"
+summary: "Every documented case has a test that names it."
+state: implemented
+requirements: ["R10"]
+needs: ["S8", "S9"]
+paths: ["tests/test_use_cases_matrix.py"]
+blocked: false
+body: |
+  The parameter id is the case id. Exit code first, diagnostic code second, message substring only where no code exists. A stub row asserts the stub; rows are never skipped and never deleted.

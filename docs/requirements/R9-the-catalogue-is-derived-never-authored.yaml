@@ -5,7 +5,7 @@ rationale: "An authored index drifts from the repositories and becomes a second 
 priority: should
 phase: post-mvp
 state: done
-features: ["F8"]
+features: ["F10", "F11"]
 needs: []
 blocked: false
 criteria:

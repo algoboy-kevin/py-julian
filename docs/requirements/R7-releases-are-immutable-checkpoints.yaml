@@ -5,7 +5,7 @@ rationale: "Downstream work that pins a moving state drifts silently, and a retr
 priority: must
 phase: mvp
 state: approved
-features: ["F9"]
+features: ["F14"]
 needs: []
 blocked: false
 criteria:

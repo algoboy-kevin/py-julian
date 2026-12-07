@@ -5,7 +5,7 @@ rationale: "A number without a run is prose; a number with several candidate run
 priority: must
 phase: mvp
 state: in_progress
-features: ["F5"]
+features: ["F6"]
 needs: []
 blocked: false
 criteria:

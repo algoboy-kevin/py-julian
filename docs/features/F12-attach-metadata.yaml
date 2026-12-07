@@ -1,0 +1,13 @@
+id: F12
+title: "attach: recording where a subject sits in an external system"
+layer: "interface"
+state: planned
+needs: ["F1"]
+optional_needs: []
+specs: ["S12"]
+requirements: []
+paths: ["src/julian/cli.py", "tests/test_attach.py"]
+blocked: false
+body: |
+  A metadata-only verb: it records an external locator against an object and moves no bytes. It exists so that the transport question can be answered without the CLI ever becoming a client.
+  Built by card t_7afd0b7f.

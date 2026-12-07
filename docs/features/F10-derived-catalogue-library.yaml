@@ -1,0 +1,13 @@
+id: F10
+title: "The derived catalogue and non-synthesising adoption"
+layer: "catalogue"
+state: shipped
+needs: ["F7"]
+optional_needs: []
+specs: ["S10"]
+requirements: ["R9"]
+paths: ["src/julian/catalog.py", "tests/test_catalog.py"]
+blocked: false
+body: |
+  One row per repository, two deterministic renderings that reproduce byte-for-byte, duplicate ids reported with neither repository authoritative, and adoption that reads and refuses a product workspace but invents nothing.
+  Built by card t_402b1456.

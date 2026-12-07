@@ -5,7 +5,7 @@ rationale: "A heavy CLI recreates the platform this replaces; a verb that succee
 priority: must
 phase: mvp
 state: done
-features: ["F1", "F6", "F7"]
+features: ["F1", "F7", "F8", "F9", "F13"]
 needs: []
 blocked: false
 criteria:
