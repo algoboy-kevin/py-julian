@@ -1,0 +1,26 @@
+# runs/R_VER_1/manifest.toml — immutable run manifest, written once
+id = "R_VER_1"
+class = "verification"
+claim = "C1@rev2"
+code_rev = "9e02f13"
+tree = "clean"
+recorded = "2026-11-21T08:15Z"
+executor = "verify.py, python 3.12.4"
+pins = ["tape_raw", "tape_1s"]
+tier = "proxy"
+ablations = []
+outputs = "outputs/discrepancies.md"
+outputs_sha256 = "30fca4ef6e71d451745631ca70ac46030a7d9e366169debff8f092ad74311cc4"
+slice_sha256 = "bf82d5a2a0b919103759b71c753c06187ebd28a02b1dadb20f86abc9a95b2d6b"
+state = "recorded"
+verifies = "R_CONF_1"
+
+[slice]
+window = "2026-11-01T00:00Z/2026-11-30T23:59Z"
+universe = ["BTC-PERP", "ETH-PERP"]
+seed = 1729
+exclusions = ["crossed quotes", "first 5 s of each session"]
+
+[slice.filters]
+min_quotes_per_session = 1000
+spread_ticks_max = 3

@@ -1,0 +1,6 @@
+Probe P2 — legacy_feed September coverage
+pin: legacy_feed
+sessions expected: 30
+sessions present: 29
+missing: 2026-09-14, 00:00Z-06:00Z (vendor outage)
+result: refuted — the archive is not complete for the month, so no run may consume it.

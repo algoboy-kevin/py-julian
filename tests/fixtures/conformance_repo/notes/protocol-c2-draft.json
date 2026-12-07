@@ -1,0 +1,12 @@
+{
+  "claim": "C2@rev1",
+  "draft_note": "protocol not locked; the freeze writes the final digest",
+  "universe": [
+    "BTC-PERP"
+  ],
+  "window": "2026-12-01T00:00Z/2026-12-31T23:59Z",
+  "label": "sign(mid[t+5s] - mid[t])",
+  "thresholds": {
+    "accept_auc": 0.55
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "claim": "C1@rev2",
+  "universe": [
+    "BTC-PERP",
+    "ETH-PERP"
+  ],
+  "window": "2026-11-01T00:00Z/2026-11-30T23:59Z",
+  "features": [
+    "queue_imbalance_own_side",
+    "spread_ticks"
+  ],
+  "label": "sign(mid[t+1s] - mid[t])",
+  "model": {
+    "kind": "logistic",
+    "penalty": "l2",
+    "C": 1.0
+  },
+  "thresholds": {
+    "accept_auc": 0.55,
+    "bootstrap": 2000,
+    "alpha": 0.05
+  },
+  "snapping": "mid snapped to 0.5 tick; quotes with an empty size dropped"
+}
