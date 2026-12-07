@@ -142,3 +142,17 @@ Launch two parallel branches off `development`:
 - `julian --help` lists all v3 verbs, excludes `tomlkit`, and runs `<120 ms` median (5 runs).
 - Non-`version` verbs exit `2` naming their card; `julian sync` exits `2` citing out-of-scope transport.
 - Commented Schema 3 `RESEARCH.toml` round-trips via `manifest.py` preserving comments and key order.
+
+---
+
+## Owner amendments (2026-12-07, after T4 review round)
+
+1. The tech-lead plan's T3 gains a rule the PRD did not have when this plan was written:
+
+**The david boundary (PRD §2.3, decision 24).** A research repository is never a david workspace.
+`init` refuses a target containing `.david/` or `docs/requirements/` (exit 2, naming the boundary), and
+julian never writes `.david/`, `docs/requirements/`, `docs/supporting/` or `AGENTS.md`. T3 therefore
+carries one extra acceptance line and T8's `doctor` reports a `.david/` directory as a boundary
+violation. Why: `.david/` and julian's `DOC1` share an id space, both claim `README.md` as a front page,
+and `david doctor` reports a julian-shaped scaffold as an unmanaged document (measured on a scratch
+repo) — two tools, one tree, two contradictory verdicts.

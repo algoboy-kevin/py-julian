@@ -74,6 +74,26 @@ never move bytes. `init` writes locally and records the intended hosts; creating
 bytes stays with the tools that already do it. The gates still hold, because a pin is only *verified*
 once the bytes have arrived: julian checks what is there, it never puts it there.
 
+### 2.3 A research repository is not a david workspace {#david-boundary}
+
+`david` governs **product** repositories: requirements, features, specs, reviews and the documents
+that describe them, under `docs/requirements/`, `docs/supporting/` and `.david/`. A research
+repository is governed by julian and holds a Thesis instead. The two never share a repository.
+
+The boundary is enforced, not merely stated:
+
+- `init` **refuses** a target that already contains `.david/` or `docs/requirements/` — that is a
+  product repo, and scaffolding a Thesis into it would put two id spaces (`DOC1` exists in both),
+  two front pages (`README.md`) and two notions of evidence in one tree.
+- julian **never writes** `.david/`, `docs/requirements/`, `docs/supporting/` or `AGENTS.md`.
+- `doctor` reports a `.david/` directory as a boundary violation rather than a curiosity.
+
+The tool's own repository (`py-julian`) is a product repo with a david corpus — that is where the
+tool's requirements live, and it is not a research repository (§19). The separation is what keeps
+`david doctor`'s unmanaged-file report and julian's staged-README gate from ever describing the same
+tree: measured on a scratch repo, a julian-shaped scaffold inside a david workspace is reported by
+`david doctor` as an unmanaged document — two tools, one tree, two contradictory verdicts.
+
 ## 3. Who uses it {#who}
 
 The owner, who starts the Thesis and rules on Verdicts — and a dispatched agent worker, who is the real
@@ -463,13 +483,18 @@ duplicates and refuses to treat either as authoritative.
 15. `reopen` restores an active Thesis with its history intact.
 16. An agent given a card and the repository can complete a confirmatory run and a Findings table
     without inventing a path.
+17. `init` into a directory holding `.david/` or `docs/requirements/` is refused and names the
+    boundary; a fresh scaffold contains no `.david/`, `docs/requirements/`, `docs/supporting/` or
+    `AGENTS.md` (PRD §2.3).
 
 ## 14. What the tool refuses to do {#refusals}
 
 Run launching or dispatching, entrypoint registries, data ingestion or conversion, cache management,
 push/pull/LFS/remote creation, findings generation, domain-specific venue semantics, deployment
 lifecycles, a central mutable database, hosted truth services, pre-registration gates on exploration,
-and any in-place rewrite of a frozen Claim, a published Release or an invalidated Finding.
+and any in-place rewrite of a frozen Claim, a published Release or an invalidated Finding. It also
+refuses to be a second governance tool in a product repository: no scaffolding into a david
+workspace, no writing `.david/`, `docs/requirements/`, `docs/supporting/` or `AGENTS.md` (§2.3).
 
 ## 15. Decisions taken from the consultations {#decisions}
 
@@ -498,6 +523,7 @@ and any in-place rewrite of a frozen Claim, a published Release or an invalidate
 | 21 | Staged README with a section contract per Thesis stage | **adopted by the owner** (v3, §7) |
 | 22 | Two init modes: GitHub repository or HuggingFace repository | **adopted by the owner** (v3, §2.1) |
 | 23 | Push/pull and remote management out of scope | **adopted by the owner** (v3, §2.2); no `push`/`pull`/`sync` verb |
+| 24 | A research repository is never a david workspace | **adopted by the owner** (v3, §2.3): `init` refuses `.david/` or `docs/requirements/`, julian writes none of david's paths, `doctor` reports the violation |
 
 ## 16. Open questions {#questions}
 
@@ -542,3 +568,9 @@ and any in-place rewrite of a frozen Claim, a published Release or an invalidate
 This repository's david corpus carries the **tool's** requirements (`R#`), which are different objects
 from a research's Claims and live only here. Research repositories carry Theses, Claims, Probes and the
 rest of §6 — and no requirements.
+
+That is the boundary of §2.3 in practice: this repository is a product repo (david, `docs/requirements`,
+`docs/supporting`, `AGENTS.md`), and a research repository is not. Nothing is shared between the two
+governance models — not a document id (`DOC1` is david's here and would be julian's there), not a front
+page, not a directory. An agent that cannot find `RESEARCH.toml` is in a product repo; an agent that
+finds `.david/` in a research repo has crossed a line the tool refuses to cross.
