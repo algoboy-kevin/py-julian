@@ -567,6 +567,40 @@ def _rule_runs(facts: Facts) -> list[Diagnostic]:
     return diagnostics
 
 
+# --- rule 3b: the run record itself ----------------------------------------
+
+
+def _rule_run_records(facts: Facts) -> list[Diagnostic]:
+    """A ``[[run]]`` in the index whose ``runs/<id>/manifest.toml`` is missing.
+
+    The index says the run happened; the manifest is the immutable record of what
+    it did. When the record is gone the index is a claim with nothing behind it,
+    which is precisely the state a study must not ship in. An exploratory run is
+    a warning (it never attested anything), a confirmatory or verification run is
+    an error: its evidence cannot be reconstructed from a summary line.
+    """
+    diagnostics: list[Diagnostic] = []
+    for entry in facts.entries("run"):
+        run_id = _text(entry.get("id"))
+        if not run_id or run_id in facts.runs:
+            continue
+        run_class = _text(entry.get("class"))
+        severity = "error" if run_class in EVIDENCE_CLASSES else "warn"
+        diagnostics.append(
+            Diagnostic(
+                "RUN.NO_MANIFEST",
+                severity,
+                subject=run_id,
+                hint=(
+                    f"{run_class or 'unclassified'} run {run_id} is listed in the "
+                    f"manifest but runs/{run_id}/manifest.toml does not exist; the "
+                    "index is a summary, the manifest is the record"
+                ),
+            )
+        )
+    return diagnostics
+
+
 # --- rule 4: claim freeze and protocol -------------------------------------
 
 
@@ -1214,6 +1248,7 @@ def evaluate(facts: Facts) -> list[Diagnostic]:
     diagnostics.extend(_rule_pins(facts))
     diagnostics.extend(_rule_findings(facts))
     diagnostics.extend(_rule_runs(facts))
+    diagnostics.extend(_rule_run_records(facts))
     diagnostics.extend(_rule_claims(facts))
     diagnostics.extend(_rule_probes(facts))
     diagnostics.extend(_rule_verdicts(facts))

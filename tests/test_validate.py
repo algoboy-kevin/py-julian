@@ -416,3 +416,35 @@ def test_doctor_warns_on_stale_runs_template_drift_and_single_copy_pins(
     assert _subjects(diagnostics, "DOCTOR.SINGLE_COPY") == ["legacy_feed"]
     assert "R_VER_1" in _subjects(diagnostics, "RUN.STALE")
     assert _has(diagnostics, "DOC.HANDOVER_STALE", "DOC1")
+
+
+def test_a_run_listed_without_its_manifest_is_an_error(tmp_path: pathlib.Path) -> None:
+    """The index is a summary; the manifest is the record.
+
+    Deleting runs/<id>/manifest.toml while [[run]] still claims a verified
+    confirmatory run must fail closed: nothing is left to re-derive the numbers
+    from, and a summary line is not evidence.
+    """
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURE, root)
+    (root / "runs" / "R_CONF_1" / "manifest.toml").unlink()
+
+    diagnostics = validate.check(root)
+    missing = [d for d in diagnostics if d.code == "RUN.NO_MANIFEST"]
+
+    assert [d.subject for d in missing] == ["R_CONF_1"]
+    assert missing[0].severity == "error"
+
+
+def test_an_exploratory_run_without_its_manifest_is_only_a_warning(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURE, root)
+    (root / "runs" / "R_EXP_1" / "manifest.toml").unlink()
+
+    diagnostics = validate.check(root)
+    missing = [d for d in diagnostics if d.code == "RUN.NO_MANIFEST"]
+
+    assert [d.subject for d in missing] == ["R_EXP_1"]
+    assert missing[0].severity == "warn"
