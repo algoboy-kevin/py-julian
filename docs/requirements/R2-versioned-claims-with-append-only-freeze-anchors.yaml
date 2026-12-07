@@ -4,19 +4,19 @@ statement: "Every Claim is a numbered proposition with a falsifier and a decisio
 rationale: "If a claim can be edited in place, or frozen only in rewritable metadata, an agent can reshape the hypothesis after seeing the numbers."
 priority: must
 phase: mvp
-state: draft
-features: []
+state: in_progress
+features: ["F4"]
 needs: []
 blocked: false
 criteria:
-- id: R2.1
-  text: "Given a frozen Claim, when its body is edited and the repository checked, then the check fails and names the anchor, not the file."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
-- id: R2.2
-  text: "Given a Claim revision, when it is superseded, then the earlier revision and its anchor remain resolvable."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
+  - id: R2.1
+    text: "Given a frozen Claim, when its body is edited and the repository checked, then the check fails and names the anchor, not the file."
+    state: passed
+    evidence: '"assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == ["C1"]" -- tests/test_validate.py:214'
+    evidence_level: unit
+  - id: R2.2
+    text: "Given a Claim revision, when it is superseded, then the earlier revision and its anchor remain resolvable."
+    state: not_run
+    evidence: ""
+    evidence_level: unit
 body: ''

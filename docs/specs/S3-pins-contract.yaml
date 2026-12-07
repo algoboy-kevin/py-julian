@@ -1,0 +1,10 @@
+id: S3
+title: "Pins, lineage and verification contract"
+summary: "What a pin records, how it is verified, and how invalidation walks."
+state: implemented
+requirements: ["R3"]
+needs: ["S1"]
+paths: ["src/julian/pins.py"]
+blocked: false
+body: |
+  File or collection, sorted NUL-joined manifest digest, parents acyclic and present, producer named for derived pins, gaps and fidelity recorded, remote read through an injected fetcher.

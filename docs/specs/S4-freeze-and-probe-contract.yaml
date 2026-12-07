@@ -1,0 +1,10 @@
+id: S4
+title: "Freeze and probe contract"
+summary: "The protocol lock, the anchor and the refutation cascade."
+state: implemented
+requirements: ["R2"]
+needs: ["S1"]
+paths: ["src/julian/claims.py"]
+blocked: false
+body: |
+  A freeze needs statement, falsifier, decision and a protocol digest, commits the body, then tags that commit. Identical re-freeze is a no-op. A confirmed probe may be refuted; a refuted probe is terminal; refutation reports its dependents append-only.

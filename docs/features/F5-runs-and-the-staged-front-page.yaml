@@ -1,0 +1,15 @@
+id: F5
+title: "Runs and the staged front page"
+layer: "method"
+state: in_progress
+state_reason: "Code shipped (runs.py, readme.py, 63 tests). R4.2 and R5.2 are proven only at adjudication time (card t_ba46b0e7)."
+needs: ["F1"]
+optional_needs: []
+specs: ["S5"]
+requirements: ["R4", "R5"]
+paths: ["src/julian/runs.py", "src/julian/readme.py", "tests/test_runs.py", "tests/test_readme.py"]
+blocked: false
+body: |
+  The run indexer reports a stale recorded run, a dead one, a confirmatory run from a dirty tree, one with no claim, and a verification run that names no source. The README parser enforces the stage contract on the root README only; notes/ is non-authoritative and a notes/README.md is a doctor warning.
+  
+  Card t_a9fd1129 (wave 3).

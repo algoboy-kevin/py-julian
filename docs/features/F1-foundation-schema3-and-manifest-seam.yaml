@@ -1,0 +1,14 @@
+id: F1
+title: "Foundation: the schema-3 model and the single tomlkit seam"
+layer: "core"
+state: shipped
+needs: []
+optional_needs: []
+specs: ["S1"]
+requirements: ["R10"]
+paths: ["src/julian/model.py", "src/julian/manifest.py", "tests/unit/test_manifest.py"]
+blocked: false
+body: |
+  Eleven objects, their states, lifecycles and diagnostics live in model.py as pure data. manifest.py is the only module that imports tomlkit, writes atomically, and preserves comments; run manifests are read with stdlib tomllib. The shape rules of PRD section 8 live here, including the two present-but-empty allowances (a pin's fidelity, an exploratory run's claim).
+  
+  Delivered on development by card t_d7922b94 (wave 1).
