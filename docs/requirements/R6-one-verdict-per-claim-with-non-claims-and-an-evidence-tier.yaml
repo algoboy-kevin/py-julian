@@ -1,0 +1,22 @@
+id: R6
+title: "One verdict per claim, with non-claims and an evidence tier"
+statement: "Every Claim ends with an accepted Verdict at a declared evidence tier that states what the findings establish and what they do not."
+rationale: "Without a mandatory does-not-establish section, proxy results are cited as live conviction and negative results disappear."
+priority: must
+phase: mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R6.1
+  text: "Given a Claim with no non-claims section, when a Verdict is accepted, then it is refused."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R6.2
+  text: "Given a Claim adjudicated as falsified, when the Thesis is concluded, then it counts as a completed outcome."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''

@@ -1,0 +1,22 @@
+id: R9
+title: "The catalogue is derived, never authored"
+statement: "The cross-repository index is rebuilt from the repositories themselves and is never a store of truth."
+rationale: "An authored index drifts from the repositories and becomes a second place to be wrong."
+priority: should
+phase: post-mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R9.1
+  text: "Given a built index, when it is deleted and rebuilt, then the result is byte-identical."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R9.2
+  text: "Given a repository absent from the seed, when a scan of its root runs, then it is reported as adoptable."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''

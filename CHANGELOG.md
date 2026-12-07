@@ -5,7 +5,20 @@ schema version is separate and is named in every entry that touches it.
 
 ## Unreleased
 
-_Nothing yet._
+**PRD v2 — the complete product design, after consultation.**
+
+- The object model is settled: Thesis, Claim, dataset pin, Dependency, Run, Finding, Verdict, Review,
+  Document, Release. Relations, per-object lifecycles and the five fail-closed rules are in DOC1 §6.
+- Thesis and Claim are separated: a repository houses one enduring question across claim revisions.
+- Runs split into exploratory (recorded, cannot attest) and confirmatory (pre-registered, can back a
+  Verdict). Freezes anchor in append-only history, not in rewritable metadata.
+- The catalogue-versus-tombstone contradiction is resolved: the permanent record is the published
+  Release on the artifact host, not a row in a derived index.
+- `docs/requirements/` now carries R1–R10 for the tool (`david validate` 12 files, 0 problems).
+- Consultation memo: `notes/consultation-antigravity-neon.md` (gemini-4-neon, antigravity-oauth).
+  Every proposal and its ruling is recorded in DOC1 §14; five questions remain open in §15.
+
+Nothing in this section is implemented.
 
 ## 0.1.0 — 2026-12-07
 

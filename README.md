@@ -5,8 +5,10 @@ what it claims is still true, and keeps a catalogue across every research repo y
 
 **Status: 0.1.0 is a scaffold.** The entry point, the verbs and their contracts are fixed and
 tested; the bodies are not written. Every unimplemented verb exits `2` and names the kanban card
-that implements it — nothing here pretends to work. The design being reviewed is
-[`docs/supporting/DOC1-py-julian-prd.md`](docs/supporting/DOC1-py-julian-prd.md).
+that implements it — nothing here pretends to work. The complete product design is
+[`docs/supporting/DOC1-py-julian-prd.md`](docs/supporting/DOC1-py-julian-prd.md) (PRD v2), written
+after the product consultation in
+[`notes/consultation-antigravity-neon.md`](notes/consultation-antigravity-neon.md).
 
 ## What it is for
 
@@ -17,8 +19,9 @@ transport and lifecycle enforced by a CLI that knows nothing about the research 
 
 | component | capability | where |
 |---|---|---|
+| object model | Thesis, Claim, dataset pin, Dependency, Run, Finding, Verdict, Review, Release | `docs/supporting/DOC1-py-julian-prd.md` §6 |
 | command surface | `init`, `new`, `attach`, `check`, `doctor`, `catalog` (declared, not implemented) | `src/julian/cli.py` |
-| manifest | `RESEARCH.toml` schema 1: identity, pins, hosts, tags | `docs/supporting/DOC1-py-julian-prd.md` §6 |
+| manifest | `RESEARCH.toml` schema 2: identity, claims, pins, releases, tags | `docs/supporting/DOC1-py-julian-prd.md` §7 |
 | template | hermetic research-repo scaffold, version `res-v1` | `src/julian/__init__.py` |
 | product model | requirements, specs, PRD, reviews | `.david/` + `docs/` |
 | CI | `pytest` + `david acceptance` | `.github/workflows/gates.yml` |
