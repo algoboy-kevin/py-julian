@@ -260,19 +260,147 @@ data = {_toml_str(hosts["data"])}
 """
 
 
-def card_front_matter(slug: str, title: str, host: str) -> str:
-    """The HuggingFace dataset card. Empty on ``--host github``."""
+#: A YAML plain scalar: ordinary tags stay unquoted, exactly as before.
+_PLAIN_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@/+-]*$")
+
+
+def _yaml_tag(value: str) -> str:
+    """Quote a tag only when YAML would read it as something else."""
+    return value if _PLAIN_TAG.match(value) else json.dumps(value, ensure_ascii=False)
+
+
+def _card_tags(slug: str, tags: Iterable[str] | None) -> list[str]:
+    """The dataset-card tag list: the fixed three, then the metadata, sorted.
+
+    The first three keep the order the scaffold always wrote, so a thesis that
+    never ran ``attach`` gets a byte-identical card.
+    """
+    values = ["research", "julian", slug]
+    seen = set(values)
+    for tag in sorted({str(item) for item in (tags or ()) if str(item).strip()}):
+        if tag not in seen:
+            seen.add(tag)
+            values.append(tag)
+    return values
+
+
+def card_front_matter(
+    slug: str,
+    title: str,
+    host: str,
+    tags: Iterable[str] | None = None,
+) -> str:
+    """The HuggingFace dataset card. Empty on ``--host github``.
+
+    ``tags`` is the metadata ``attach`` recorded; ``research``, ``julian`` and
+    the slug stay, and the list is sorted and de-duplicated.
+    """
     if host != "hf":
         return ""
-    return f"""---
-pretty_name: {json.dumps(title, ensure_ascii=False)}
-tags:
-  - research
-  - julian
-  - {slug}
----
+    return (
+        "---\n"
+        f"pretty_name: {json.dumps(title, ensure_ascii=False)}\n"
+        "tags:\n"
+        + "".join(f"  - {_yaml_tag(tag)}\n" for tag in _card_tags(slug, tags))
+        + "---\n\n"
+    )
 
-"""
+
+#: The delimiter that opens and closes a dataset-card front matter block.
+_FRONT_MATTER = "---"
+
+
+def _split_front_matter(text: str) -> tuple[str, str] | None:
+    """Split a leading ``---`` block: ``(front matter, body)`` or ``None``."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != _FRONT_MATTER:
+        return None
+    for index in range(1, len(lines)):
+        if lines[index].rstrip("\r\n") in (_FRONT_MATTER, "..."):
+            return "".join(lines[: index + 1]), "".join(lines[index + 1 :])
+    return None
+
+
+def _tag_block(tags: list[str]) -> list[str]:
+    """The ``tags:`` key written as a block list, one item per line."""
+    return ["tags:\n"] + [f"  - {_yaml_tag(tag)}\n" for tag in tags]
+
+
+def _read_tag_block(lines: list[str], start: int) -> list[str]:
+    """The values under a ``tags:`` key written as a block list."""
+    if lines[start].strip() != "tags:":
+        return []
+    values: list[str] = []
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("- "):
+            break
+        values.append(stripped[2:].strip())
+    return values
+
+
+def _merged_tags(slug: str, tags: Iterable[str], existing: list[str]) -> list[str]:
+    """The card's tags: what it had, then the metadata, de-duplicated, sorted."""
+    values = ["research", "julian", slug]
+    seen = set(values)
+    for tag in [*existing, *sorted({str(item) for item in tags if str(item).strip()})]:
+        text = str(tag).strip()
+        if text and text not in seen:
+            seen.add(text)
+            values.append(text)
+    return values
+
+
+def _front_matter_with_tags(
+    front: str, *, slug: str, title: str, tags: Iterable[str]
+) -> str:
+    """Replace the ``tags:`` block of one front-matter document."""
+    lines = front.splitlines(keepends=True)
+    if len(lines) < 3 or lines[0].rstrip("\r\n") != _FRONT_MATTER:
+        return card_front_matter(slug, title, "hf", tags)
+    if lines[-1].rstrip("\r\n") not in (_FRONT_MATTER, "..."):
+        return card_front_matter(slug, title, "hf", tags)
+    start = None
+    for index in range(1, len(lines) - 1):
+        stripped = lines[index].strip()
+        if stripped == "tags:" or stripped.startswith("tags:"):
+            start = index
+            break
+    if start is None:
+        insert_at = 1
+        for index in range(1, len(lines) - 1):
+            if lines[index].strip().startswith("pretty_name:"):
+                insert_at = index + 1
+                break
+        block = _tag_block(_merged_tags(slug, tags, []))
+        return "".join(lines[:insert_at]) + "".join(block) + "".join(lines[insert_at:])
+    existing = _read_tag_block(lines, start)
+    end = start + 1
+    while end < len(lines) - 1 and lines[end].strip().startswith("- "):
+        end += 1
+    return (
+        "".join(lines[:start])
+        + "".join(_tag_block(_merged_tags(slug, tags, existing)))
+        + "".join(lines[end:])
+    )
+
+
+def update_readme_tags(
+    readme: str, *, slug: str, title: str, tags: Iterable[str]
+) -> str:
+    """Return ``readme`` with the dataset-card tags updated; the body is untouched.
+
+    A README with no front-matter block gains one at the top and keeps its body
+    verbatim; one that has a block gets its ``tags:`` list replaced and every
+    other line left alone.
+    """
+    split = _split_front_matter(readme)
+    if split is None:
+        return card_front_matter(slug, title, "hf", tags) + readme
+    front, body = split
+    return _front_matter_with_tags(front, slug=slug, title=title, tags=tags) + body
 
 
 def readme_text(*, slug: str, title: str, host: str, res_id: str, created: str) -> str:

@@ -40,7 +40,6 @@ CARDS = {
     "release": "t_ba46b0e7",
     "retire": "t_ba46b0e7",
     "reopen": "t_ba46b0e7",
-    "attach": "t_7afd0b7f",
 }
 
 #: Identity for the two scenarios that need a real local git repository.
@@ -659,11 +658,41 @@ def j2_a_proposal_abstract_after_conclusion_is_refused(ws: Workspace) -> None:
 
 @scenario("J7")
 def j7_a_dataset_card_carrying_the_metadata(ws: Workspace) -> None:
-    """``attach`` is a stub: the HF metadata verb refuses with its card."""
-    attached = ws.run("attach")
+    """``attach`` records the tags and renders them into the dataset card."""
+    target = ws.scaffold("attached", "--host", "hf")
+    before = ws.read("README.md", root=target)
+    body = before.split("\n---\n", 1)[1]
 
-    assert attached.exit_code == 2
-    assert _stderr(attached) == f"attach is not implemented yet: see card {CARDS['attach']}\n"
+    attached = ws.run_from(
+        target,
+        "attach",
+        "--venue",
+        "hyperliquid",
+        "--asset",
+        "crypto-perp",
+        "--method",
+        "market-microstructure",
+    )
+
+    assert attached.exit_code == 0, _text(attached)
+    doc = ws.manifest(target)
+    assert doc["tags"] == {
+        "venue": ["hyperliquid"],
+        "asset": ["crypto-perp"],
+        "method": ["market-microstructure"],
+    }
+    readme = ws.read("README.md", root=target)
+    assert readme.startswith("---\npretty_name:")
+    for tag in (
+        "research",
+        "julian",
+        "attached",
+        "hyperliquid",
+        "crypto-perp",
+        "market-microstructure",
+    ):
+        assert f"- {tag}" in readme
+    assert readme.split("\n---\n", 1)[1] == body
 
 
 # --- K. beginning, transport and scope --------------------------------------
