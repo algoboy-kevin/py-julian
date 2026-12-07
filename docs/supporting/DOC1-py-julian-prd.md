@@ -217,7 +217,7 @@ nothing enforces is documentation; a state that blocks the next verb is enforcem
    card without julian installed.
 5. `julian retire` on a repo with one unreplicated pin fails and says which pin blocks it.
 6. An agent given only a card and the repo can complete a run and a findings table without
-   inventing a path — proven by the pilot adoption (card `t_a1860155`).
+   inventing a path — proven by the pilot adoption (card `t_a36129df`).
 
 ## 13. Open questions for the review round {#questions}
 
@@ -250,11 +250,11 @@ nothing enforces is documentation; a state that blocks the next verb is enforcem
 | cut | contents | card |
 |---|---|---|
 | 0.1.0 | scaffold: package, CLI surface, tests, david, CI, this PRD | — |
-| 0.2.0 | `init` + template rendering; `check` + `doctor` | `t_ad749abf`, `t_96dc98e6` |
-| 0.3.0 | `catalog` + `adopt` | `t_7e41b486` |
-| 0.4.0 | `attach` + `sync` (GitHub/HF) | `t_2e1cc661` |
-| 0.5.0 | `gate`/`pass`/`retire` | `t_6589277b` |
-| 1.0.0 | pilot: one real study adopted end to end | `t_a1860155` |
+| 0.2.0 | `init` + template rendering; `check` + `doctor` | `t_fdf8b320`, `t_42c282bf` |
+| 0.3.0 | `catalog` + `adopt` | `t_e429eef2` |
+| 0.4.0 | `attach` + `sync` (GitHub/HF) | `t_c1f9a7f5` |
+| 0.5.0 | `gate`/`pass`/`retire` | `t_a1a503f9` |
+| 1.0.0 | pilot: one real study adopted end to end | `t_a36129df` |
 
 Corpus status at 0.1.0: this PRD is the only item. Requirements `R1..` land with the 0.2.0 spec;
 until then `david status` showing zero requirements is the state, not a defect.

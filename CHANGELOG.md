@@ -24,8 +24,8 @@ The scaffold: the shape is fixed and reviewable, the behaviour is not written.
 
 **In scope, not yet landed**
 
-- `init` (card `t_ad749abf`), `check` + `doctor` (`t_96dc98e6`), `catalog` + `adopt`
-  (`t_7e41b486`), `attach` + `sync` (`t_2e1cc661`), `gate`/`pass`/`retire` (`t_6589277b`).
+- `init` (card `t_fdf8b320`), `check` + `doctor` (`t_42c282bf`), `catalog` + `adopt`
+  (`t_e429eef2`), `attach` + `sync` (`t_c1f9a7f5`), `gate`/`pass`/`retire` (`t_a1a503f9`).
 - The `RESEARCH.toml` validator: the schema is specified in the PRD, not enforced by code.
 
 **Known limits at cut**
