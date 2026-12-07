@@ -1,0 +1,22 @@
+id: R5
+title: "Findings attribute to exactly one verified run"
+statement: "A Finding is a structured result that names exactly one run and the Claims it evaluates, and is attested only from a verified confirmatory run with no blocking review."
+rationale: "A number without a run is prose; a number with several candidate runs is unverifiable."
+priority: must
+phase: mvp
+state: draft
+features: []
+needs: []
+blocked: false
+criteria:
+- id: R5.1
+  text: "Given a Finding with no run reference, when the repository is checked, then it fails."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+- id: R5.2
+  text: "Given a Finding whose run is invalidated, when a Verdict cites it, then the Verdict cannot be accepted."
+  state: not_run
+  evidence: ""
+  evidence_level: unit
+body: ''
