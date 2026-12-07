@@ -1,13 +1,19 @@
 id: F11
 title: "Wiring the catalogue verbs: catalog, adopt, alias"
 layer: "catalogue"
-state: planned
+state: in_progress
 needs: ["F10"]
 optional_needs: []
 specs: ["S11"]
 requirements: ["R9"]
-paths: ["src/julian/cli.py", "tests/test_catalog.py"]
+paths: ["src/julian/cli.py", "tests/test_catalog_adopt.py"]
 blocked: false
 body: |
-  The library exists; the verbs are still stubs. This feature is what makes `julian catalog`, `julian adopt --scan` and `julian alias` real, and it is where the catalogue stops being a module and becomes a command the user can run.
+  The three verbs are wired onto the library and no `_scaffold` stub survives in
+  `cli.py`. `catalog` derives, prints and reports a clash with both sides named;
+  `adopt --scan` records into the user seed, invents no ids and refuses a
+  product workspace; `alias` writes through the manifest seam and keeps the
+  seed's comments. In progress because PRD 9 also promises that a renamed
+  repository's old citations resolve, and nothing reads the alias yet.
+  Built by card t_ee566be8.
   Built by card t_ee566be8.
