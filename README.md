@@ -1,0 +1,55 @@
+# py-julian
+
+One thesis, one repository. `julian` creates a research repository's structure, verifies that
+what it claims is still true, and keeps a catalogue across every research repo you own.
+
+**Status: 0.1.0 is a scaffold.** The entry point, the verbs and their contracts are fixed and
+tested; the bodies are not written. Every unimplemented verb exits `2` and names the kanban card
+that implements it — nothing here pretends to work. The design being reviewed is
+[`docs/PRD.md`](docs/PRD.md).
+
+## What it is for
+
+Research that lives in one shared workspace dies with that workspace: a study's findings, its
+captured data and the code that produced it drift apart, and a retired monorepo takes all three
+with it. `julian` is the counter-pressure — a repository per thesis, with the identity, metadata,
+transport and lifecycle enforced by a CLI that knows nothing about the research inside.
+
+| component | capability | where |
+|---|---|---|
+| command surface | `init`, `new`, `attach`, `check`, `doctor`, `catalog` (declared, not implemented) | `src/julian/cli.py` |
+| manifest | `RESEARCH.toml` schema 1: identity, pins, hosts, tags | `docs/PRD.md` §6 |
+| template | hermetic research-repo scaffold, version `res-v1` | `src/julian/__init__.py` |
+| product model | requirements, specs, PRD, reviews | `.david/` + `docs/` |
+| CI | `pytest` + `david acceptance` | `.github/workflows/gates.yml` |
+| **not implemented** | `check`, `doctor`, `catalog`, `attach`, `init`, `new` bodies | cards `t_96dc98e6`, `t_7e41b486`, `t_2e1cc661`, `t_ad749abf` |
+
+## Install
+
+```bash
+uv tool install --from git+https://github.com/algoboy-kevin/py-julian julian
+```
+
+Or from a checkout, for development:
+
+```bash
+uv sync --all-groups
+```
+
+## Quick start
+
+```bash
+julian --version
+julian --help
+julian init marbles-towhee --host both      # exits 2: card t_ad749abf
+```
+
+## Docs
+
+| document | what it holds |
+|---|---|
+| [`docs/PRD.md`](docs/PRD.md) | why this exists, the `RESEARCH.toml` schema, the command contracts, the gates, the open questions for review |
+| [`AGENTS.md`](AGENTS.md) | rules for an agent working in this repo, plus the david-managed block |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | branch model, gates, commit shape, release |
+| [`CHANGELOG.md`](CHANGELOG.md) | what each cut contains and what it does not |
+| `david status` | the living product model: requirements, specs, reviews |

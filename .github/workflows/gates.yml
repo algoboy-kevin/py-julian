@@ -1,0 +1,73 @@
+name: gates
+
+# pull_request only: this workflow never merges, never pushes, never publishes.
+# The parent reads the checks and decides; merging stays a human/parent step.
+#
+# Modelled on go-david / hermes-product gates.yml, including the wave/* base.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [development, main, "wave/**"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install
+        run: uv sync --all-groups
+
+      - name: test
+        run: uv run pytest
+
+      - name: CLI surface smoke
+        run: |
+          uv run julian --version
+          uv run julian --help
+
+  david-acceptance:
+    name: david acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # david v1.2.x declares go >= 1.26; a consumer's pinned toolchain would
+      # fail this job in ~12s, so it gets its own setup-go and no build cache.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+
+      - name: install david
+        run: go install github.com/algoboy-kevin/go-david/cmd/david@v1.2.0
+
+      - name: product model
+        run: |
+          david validate
+          david check
+          david doctor
