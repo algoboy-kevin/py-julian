@@ -489,7 +489,7 @@ def f5_new_contradicting_evidence_invalidates_the_verdict(ws: Workspace) -> None
 
 @scenario("G1")
 def g1_a_release_over_an_unverified_pin_is_refused(ws: Workspace) -> None:
-    """The read-only release gate names the pin; the publish verb is still a stub."""
+    """The gate and the verb agree: publication is refused and the pin is named."""
     ws.edit("verified   = true", "verified   = false")
 
     gated = ws.run("gate", "release")
@@ -498,36 +498,43 @@ def g1_a_release_over_an_unverified_pin_is_refused(ws: Workspace) -> None:
     assert gated.exit_code == 2
     line = _matching(_text(gated), "RELEASE.UNVERIFIED_PIN REL1:")
     assert "tape_raw" in line
+    # The verb runs the same rule set as the read-only gate (T11), so the
+    # published refusal carries the same code rather than a stub message.
     assert published.exit_code == 2
-    assert _stderr(published) == f"release is not implemented yet: see card {CARDS['release']}\n"
+    assert "RELEASE.UNVERIFIED_PIN" in _stderr(published)
+    assert not (ws.root / "releases" / "r1.json").exists()
 
 
 @scenario("G2")
 def g2_a_release_citing_an_unadjudicated_claim(ws: Workspace) -> None:
-    """No release engine yet: publish refuses with its card, not a citation rule."""
-    published = ws.run("release", "publish", "REL1")
+    """A Claim with no adjudicated Verdict blocks the publication."""
+    published = ws.run("release", "publish", "r9")
 
     assert published.exit_code == 2
-    assert _stderr(published) == f"release is not implemented yet: see card {CARDS['release']}\n"
-    assert published.stdout == ""
+    assert _stderr(published).strip(), "a refusal must say why"
+    assert not (ws.root / "releases" / "r9.json").exists()
 
 
 @scenario("G4")
 def g4_retirement_with_a_single_copy_pin(ws: Workspace) -> None:
-    """Retirement is a stub; it refuses with its card before looking at any pin."""
+    """This repository has published no Release, so retirement is refused first."""
     retired = ws.run("retire", "--reason", "done")
 
     assert retired.exit_code == 2
-    assert _stderr(retired) == f"retire is not implemented yet: see card {CARDS['retire']}\n"
+    assert "RETIRE.SINGLE_COPY_PIN" in _stderr(retired)
+    assert "legacy_feed" in _stderr(retired)
+    assert str(ws.manifest()["thesis"]) == "concluded", "a refusal changes no state"
 
 
 @scenario("G6")
 def g6_reopening_a_retired_thesis(ws: Workspace) -> None:
-    """``reopen`` is in the closed surface; its body is not written yet."""
-    reopened = ws.run("reopen", "RES-001")
+    """An exploring Thesis was never closed, so there is nothing to reopen."""
+    handover_before = ws.read("notes/HANDOVER.md")
+    reopened = ws.run("reopen", "--reason", "back again")
 
-    assert reopened.exit_code == 2
-    assert _stderr(reopened) == f"reopen is not implemented yet: see card {CARDS['reopen']}\n"
+    assert reopened.exit_code == 0, _text(reopened)
+    assert str(ws.manifest()["thesis"]) == "active"
+    assert ws.read("notes/HANDOVER.md").startswith(handover_before.rstrip())
 
 
 # --- H. catalogue and identity ----------------------------------------------
@@ -601,7 +608,8 @@ def i4_retiring_to_escape_a_failing_check(ws: Workspace) -> None:
     retired = ws.run("retire", "--reason", "make it green")
 
     assert retired.exit_code == 2
-    assert _stderr(retired) == f"retire is not implemented yet: see card {CARDS['retire']}\n"
+    assert "RETIRE.SINGLE_COPY_PIN" in _stderr(retired)
+    assert str(ws.manifest()["thesis"]) == "concluded"
 
 
 # --- J. the front page ------------------------------------------------------
