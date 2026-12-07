@@ -256,6 +256,67 @@ def test_alias_sets_and_rewrites_alias_preserving_comments(
     assert tomllib.loads(text_after_second)["repos"][str(repo.resolve())]["alias"] == "renamed-tape"
 
 
+def test_catalog_for_resolves_a_name_the_repository_no_longer_has(
+    runner: CliRunner, tmp_path: Path, isolated_home: Path
+) -> None:
+    """F11's other half: a recorded alias answers for the repository.
+
+    Recording a rename is only useful if a citation naming the old slug still
+    lands somewhere. `catalog --for` resolves id, slug or alias, prints the one
+    row, and says on stderr that the name is old rather than current.
+    """
+    repo = _copy(tmp_path / "study")
+    assert runner.invoke(main, ["adopt", "--scan", str(repo)]).exit_code == 0
+    assert runner.invoke(main, ["alias", "RES-001", "old-tape"]).exit_code == 0
+
+    resolved = runner.invoke(main, ["catalog", "--for", "old-tape"])
+
+    assert resolved.exit_code == 0, _stderr(resolved)
+    rows = [line for line in resolved.output.splitlines() if line.startswith("| RES-")]
+    assert len(rows) == 1
+    assert "RES-001" in rows[0]
+    assert "old name for RES-001" in _stderr(resolved)
+
+
+def test_alias_refuses_a_name_a_live_slug_still_uses(
+    runner: CliRunner, tmp_path: Path, isolated_home: Path
+) -> None:
+    """A rename may not shadow a live slug, so a citation cannot silently move."""
+    first = _copy(tmp_path / "first")
+    second = _restamp(_copy(tmp_path / "second"), slug="old-tape")
+    assert runner.invoke(main, ["adopt", "--scan", str(first)]).exit_code == 0
+    assert runner.invoke(main, ["adopt", "--scan", str(second)]).exit_code == 0
+
+    shadowing = runner.invoke(main, ["alias", "RES-001", "old-tape"])
+
+    assert shadowing.exit_code == 2
+    assert "CATALOG." in _stderr(shadowing)
+
+
+def test_catalog_for_an_unknown_name_exits_2(
+    runner: CliRunner, tmp_path: Path, isolated_home: Path
+) -> None:
+    repo = _copy(tmp_path / "study")
+    assert runner.invoke(main, ["adopt", "--scan", str(repo)]).exit_code == 0
+
+    missing = runner.invoke(main, ["catalog", "--for", "nobody"])
+
+    assert missing.exit_code == 2
+    assert "CATALOG.UNKNOWN" in _stderr(missing)
+
+
+def test_catalog_json_carries_the_recorded_aliases(
+    runner: CliRunner, tmp_path: Path, isolated_home: Path
+) -> None:
+    repo = _copy(tmp_path / "study")
+    assert runner.invoke(main, ["adopt", "--scan", str(repo)]).exit_code == 0
+    assert runner.invoke(main, ["alias", "RES-001", "old-tape"]).exit_code == 0
+
+    payload = json.loads(runner.invoke(main, ["catalog", "--json"]).output)
+
+    assert payload["repositories"][0]["aliases"] == ["old-tape"]
+
+
 def test_alias_refuses_unknown_target_and_duplicate_alias(
     runner: CliRunner, tmp_path: Path, isolated_home: Path
 ) -> None:
