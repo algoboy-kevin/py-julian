@@ -17,8 +17,9 @@ review is `docs/supporting/DOC1-py-julian-prd.md` (DOC1). Read it before changin
 - **Comments survive.** Every rewrite of `RESEARCH.toml` goes through `tomlkit`.
 - **Hermetic templates.** A scaffolded repo pins `template` and `tool` and copies its runner; it
   never imports a moving platform. Bumping the template is a new version plus a `doctor` rule.
-- **No network at rest.** `check`, `doctor` and local `catalog` work offline. Remote access is an
-  explicit `--push` / `sync` / `retire`.
+- **No network at rest.** `check`, `doctor` and local `catalog` work offline. No verb moves bytes —
+  transport is out of scope, `sync` exists only to refuse, `attach` has no `--push` — and the only
+  remote read is an explicit verify flag (`pin verify --remote`).
 - **Derived, never authored.** The catalogue must be reproducible from the repositories alone.
 
 ## Where things live
@@ -29,7 +30,8 @@ review is `docs/supporting/DOC1-py-julian-prd.md` (DOC1). Read it before changin
 | `tests/` | the surface contract; behaviour tests arrive with each card |
 | `docs/supporting/DOC1-*.md` | the PRD (DOC1) |
 | `.david/` | the product model: config, schemas, guides |
-| `docs/{requirements,features,specs,reviews}/` | david items; requirements land with 0.2.0 |
+| `docs/{requirements,features,specs,reviews}/` | david items |
+| `notes/` | a research repository's markdown: every note and the handover; the root `README.md` is the only front page |
 
 ## Gates
 
