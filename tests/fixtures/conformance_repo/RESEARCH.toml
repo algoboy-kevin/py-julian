@@ -1,0 +1,225 @@
+# RESEARCH.toml — RES-001, the conformance fixture every julian rule is tested
+# against. Every digest in this file is the SHA-256 of bytes in this repository:
+# rerun tests/test_hashing.py and it recomputes all of them.
+
+schema   = 3
+id       = "RES-001"
+slug     = "tape-queue"
+title    = "Queue imbalance at the touch and the next one-second mid move"
+thesis   = "concluded"
+template = "res-v3"
+tool     = "julian 0.3.0"
+created  = "2026-11-02"
+
+[host]
+mode = "both"
+code = "github:owner/res-001-tape-queue"
+data = "hf:owner/res-001-tape-queue"
+
+[[claim]]
+id        = "C1"
+rev       = 2
+state     = "frozen"
+statement = "Queue imbalance at the own-side touch predicts the sign of the next one-second mid move."
+falsifier = "Any threshold grid cell where out-of-sample AUC is at or below 0.50 and the bootstrap interval contains 0.50."
+decision  = "accept if out-of-sample AUC >= 0.55 with the 95% bootstrap interval excluding 0.50"
+protocol  = "4f9fb74176eec9bb2915b0530850adba7d5116c7bba6ef34a5af48c3f82fe7e5"
+anchor    = "tag:freeze/res-001/C1/rev2"
+sha256    = "67626ed11f28aa361f766155ee1b4e956a4d9e1dedce9262a812fd3c9c6ed76e"
+supersedes = "C1@rev1"
+
+[[claim]]
+# A draft has no freeze anchor yet: `freeze` writes tag:freeze/... when the
+# falsifier, decision rule and protocol are locked.
+id        = "C2"
+rev       = 1
+state     = "draft"
+statement = "The same imbalance feature predicts the five-second mid move on BTC-PERP alone, after fees."
+falsifier = "Any month where the fee-adjusted edge at the 95% interval contains zero."
+decision  = "accept if fee-adjusted edge > 0 at the 95% interval"
+protocol  = "c75329add77764208cfaf298edff7bac99df25dc277587be244997d0dc5a8a29"
+anchor    = "unfrozen"
+sha256    = "fe2f816c6cce90244344d8112b5513a3399fc88b413544d1b2cf498f9a27818a"
+supersedes = ""
+
+[[probe]]
+id      = "P1"
+subject = "pin:tape_raw"
+question = "Is the bbo channel sampled at 0.1 s rather than the venue's 1 s sweep?"
+state   = "confirmed"
+result  = "median inter-arrival 0.104 s over 2,410,882 messages"
+evidence_sha256 = "a63ad187fff11d223e95a3d3f9d9fa454457af1ca9877d5bbe60f96a054f7820"
+evidence = "notes/evidence/p1-interarrival.txt"
+
+[[probe]]
+id      = "P2"
+subject = "pin:legacy_feed"
+question = "Does the archive cover every session of September 2026?"
+state   = "refuted"
+result  = "2026-09-14 00:00-06:00Z missing (vendor outage); 29 of 30 sessions present"
+evidence_sha256 = "962ba157a8ac2f4256f4ab347470d6eb8f2eee8f86015836ec2605b026968489"
+evidence = "notes/evidence/p2-legacy-gap.txt"
+
+[[data]]
+name       = "tape_raw"
+collection = true
+sha256     = "08147e9280691c13038af2f45cf5500eb7895759a0277650425c680cab9fbbab"
+bytes      = 796
+complete   = true
+gaps       = []
+fidelity   = "0.1 s bbo snapshots, venue 1 s sweep"
+formats    = { archive = "08147e9280691c13038af2f45cf5500eb7895759a0277650425c680cab9fbbab" }
+parents    = []
+producer   = ""
+replicated = true
+verified   = true
+remote     = "hf:owner/res-001-tape-queue/data/tape_raw/"
+path       = "data/tape_raw"
+
+[[data]]
+name       = "tape_1s"
+collection = false
+sha256     = "88c952074471b86df97f69bdd397548cbecc3e61bf0e4163245e715b1f41d967"
+bytes      = 228
+complete   = true
+gaps       = []
+fidelity   = "1 s bars aggregated from tape_raw"
+formats    = { working = "88c952074471b86df97f69bdd397548cbecc3e61bf0e4163245e715b1f41d967" }
+parents    = ["tape_raw"]
+producer   = "run:R_EXP_1"
+replicated = true
+verified   = true
+remote     = "hf:owner/res-001-tape-queue/data/tape_1s/"
+path       = "data/tape_1s/bars-1s.csv"
+
+[[data]]
+# Partial and unverified on purpose: probe P2 refuted it, so no run consumes it.
+name       = "legacy_feed"
+collection = false
+sha256     = "25aa6238520223d6673465b750b3568734c2960c9647ba2fe473aaa8bf2cc1d1"
+bytes      = 109
+complete   = false
+gaps       = ["2026-09-14T00:00Z/2026-09-14T06:00Z vendor outage"]
+fidelity   = "venue 5 s sweep, sampling unconfirmed"
+formats    = {}
+parents    = []
+producer   = ""
+replicated = false
+verified   = false
+remote     = ""
+path       = "data/legacy_feed/feed-2026-09.csv"
+
+[[requires]]
+kind    = "release"
+repo    = "github:owner/res-004-mev"
+release = "r3"
+sha256  = "e258363710884e0521781b0d9f2994d6731a1148970ac9d7d4a6249ff209d69e"
+snapshot = "deps/res-004-mev-r3.json"
+
+[[run]]
+id       = "R_EXP_1"
+class    = "exploratory"
+claim    = "C1@rev2"
+code_rev = "8c1f0aa"
+tree     = "clean"
+slice_sha256  = "f0caa1d2e615a2178a6d1048b00ff240e2d5ca3025a2994ff13b43f3f56d454e"
+pins     = ["tape_raw"]
+tier     = "proxy"
+ablations = []
+outputs_sha256 = "cd7b6b592ae5a6bf4b2d24795775007698c25f4b0ed87406da9facb7a3dced88"
+outputs  = "outputs/summary.md"
+state    = "recorded"
+verifies = ""
+supersedes = ""
+why      = ""
+
+[[run]]
+id       = "R_CONF_1"
+class    = "confirmatory"
+claim    = "C1@rev2"
+code_rev = "4b7d2c9"
+tree     = "clean"
+slice_sha256  = "bf82d5a2a0b919103759b71c753c06187ebd28a02b1dadb20f86abc9a95b2d6b"
+pins     = ["tape_raw", "tape_1s"]
+tier     = "proxy"
+ablations = []
+outputs_sha256 = "8da7af05b42f26dde12bdcf211b987f18d7bb1013a2993bb8375f3b46f9c95d4"
+outputs  = "outputs/summary.md"
+state    = "verified"
+verifies = ""
+supersedes = ""
+why      = ""
+
+[[run]]
+id       = "R_VER_1"
+class    = "verification"
+claim    = "C1@rev2"
+code_rev = "9e02f13"
+tree     = "clean"
+slice_sha256  = "bf82d5a2a0b919103759b71c753c06187ebd28a02b1dadb20f86abc9a95b2d6b"
+pins     = ["tape_raw", "tape_1s"]
+tier     = "proxy"
+ablations = []
+outputs_sha256 = "30fca4ef6e71d451745631ca70ac46030a7d9e366169debff8f092ad74311cc4"
+outputs  = "outputs/discrepancies.md"
+state    = "recorded"
+verifies = "R_CONF_1"
+supersedes = ""
+why      = ""
+
+[[finding]]
+id     = "F1"
+run    = "R_CONF_1"
+claim  = "C1@rev2"
+state  = "attested"
+tier   = "proxy"
+statement = "Out-of-sample AUC 0.58 (95% CI 0.56-0.60) over 2,410,882 quotes; control 0.51."
+ablations = ["no-imbalance control (AUC 0.51)"]
+sample = { quotes = 2410882, sessions = 30 }
+exclusions = ["crossed quotes", "first 5 s of each session"]
+outputs = { summary = "8da7af05b42f26dde12bdcf211b987f18d7bb1013a2993bb8375f3b46f9c95d4" }
+
+[[verdict]]
+id    = "V1"
+claim = "C1@rev2"
+state = "accepted"
+tier  = "proxy"
+establishes = "queue imbalance at the touch carries information about the sign of the next 1 s mid move, out of sample, at AUC 0.58"
+does_not_establish = "a net edge after fees and adverse selection, fill probability, or generalisation beyond two venues and one month"
+findings = ["F1"]
+
+[[review]]
+id       = "RV1"
+subject  = "F1"
+severity = "medium"
+state    = "resolved"
+note     = "the join dropped quotes with an empty size; fixed and R_CONF_1 was re-run before attestation"
+
+[[document]]
+id     = "DOC1"
+path   = "notes/HANDOVER.md"
+role   = "handover"
+state  = "stale"
+sha256 = "74161c61b1a54d2eca91a0a300ce10b92ecb708ecc81c83fdd9d9095113864b5"
+
+[[release]]
+id      = "REL1"
+at      = "2026-11-24"
+claims  = ["C1@rev2"]
+artifact = "hf:owner/res-001-tape-queue/releases/REL1.json"
+manifests = { "R_CONF_1" = "f72f4c902cd6be4e1c033dd8da8f117cfd077c1f3bd9bb338b179a89e41af648", "R_VER_1" = "48a69a9b52a2d886439a84b4f27c901210a5be1bb324a41448dbc43b36f6b8f8", "R_EXP_1" = "80918c4475782a28c33ab1ab46eb3d7935b82ed742e5e96d65e973c1db65bc9b" }
+readme_sha256 = "f4b561f642c63b2b5eaf96967b2c0f25f43b1fe25b2c57eb03b136e200e6b119"
+state   = "published"
+
+[handover]
+# DOC1 was last refreshed after R_CONF_1; R_VER_1 and REL1 landed after it, so
+# the table is stale until it is refreshed and the states are promoted.
+document      = "DOC1"
+updated       = "2026-11-20"
+fresh_against = "REL1"
+state         = "stale"
+
+[tags]
+venue  = ["hyperliquid"]
+asset  = ["crypto-perp"]
+method = ["market-microstructure"]

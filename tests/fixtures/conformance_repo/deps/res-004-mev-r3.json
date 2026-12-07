@@ -1,0 +1,9 @@
+{
+  "repo": "github:owner/res-004-mev",
+  "release": "r3",
+  "published": "2026-10-30",
+  "claims": [
+    "C2@rev1"
+  ],
+  "note": "Checked-in copy of the pinned release record. RESEARCH.toml records the sha256 of these bytes as the Dependency fingerprint."
+}

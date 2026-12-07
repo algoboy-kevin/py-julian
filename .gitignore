@@ -11,6 +11,10 @@ build/
 runs/*/
 !runs/.gitkeep
 data/
+# the conformance fixture IS test data: its bytes are checked in, so a clone
+# reproduces every digest the tests recompute
+!tests/fixtures/**/data/
+!tests/fixtures/**/data/**
 
 # editor / OS
 .DS_Store
