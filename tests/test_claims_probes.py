@@ -281,6 +281,58 @@ def test_freezing_a_draft_writes_the_lock_and_creates_the_tag(
     assert "# A draft has no freeze anchor yet" in text
 
 
+def test_a_superseded_revision_keeps_its_anchor_resolvable(
+    tmp_path: pathlib.Path,
+) -> None:
+    """R2.2: a later revision freezes on top, and the earlier one still resolves.
+
+    The manifest holds only the current revision, so "stays resolvable" means the
+    superseded revision is still reachable through the anchor its freeze created:
+    the tag exists, it resolves to its own commit, and the body at that commit is
+    the frozen revision, not the draft that replaced it.
+    """
+    root = _copy(tmp_path)
+    _init_repo(root)
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-draft.json") == []
+    first_tag = claims.anchor_tag("RES-001", "C2", 1)
+    first_commit = _git(root, "rev-list", "-n1", first_tag)
+
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == []
+    assert document is not None
+    first = [
+        entry
+        for entry in document["claim"]
+        if entry["id"] == "C2" and int(entry["rev"]) == 1
+    ][0]
+    manifest.array_of_tables(document, "claim").append(
+        {
+            "id": "C2",
+            "rev": 2,
+            "state": "draft",
+            "statement": first["statement"],
+            "falsifier": first["falsifier"],
+            "decision": first["decision"],
+            "protocol": "",
+            "anchor": "unfrozen",
+            "sha256": "",
+            "supersedes": "C2@rev1",
+        }
+    )
+    manifest.dump(document, root / "RESEARCH.toml")
+
+    assert claims.freeze(root, "C2@rev2", "notes/protocol-c2-draft.json") == []
+
+    assert _claim(root, "C2", 1)["state"] == "frozen"
+    assert _claim(root, "C2", 2)["supersedes"] == "C2@rev1"
+    assert _git(root, "tag", "--list", first_tag) == first_tag
+    assert _git(root, "rev-list", "-n1", first_tag) == first_commit
+    anchored = tomllib.loads(_git(root, "show", f"{first_tag}:RESEARCH.toml"))
+    entry_at_tag = [entry for entry in anchored["claim"] if entry["id"] == "C2"][0]
+    assert entry_at_tag["rev"] == 1
+    assert entry_at_tag["state"] == "frozen"
+
+
 def test_toml_protocol_is_supported(tmp_path: pathlib.Path) -> None:
     root = _copy(tmp_path)
     _init_repo(root)

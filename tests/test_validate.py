@@ -187,6 +187,42 @@ def test_finding_over_a_failed_run_is_an_orphan() -> None:
     assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]
 
 
+def test_a_confirmatory_run_over_a_changed_pin_cannot_be_verified() -> None:
+    """R4.2: the run's inputs are its pins, so a moved fingerprint refuses it.
+
+    The run names the pins it consumed; when one no longer matches the bytes on
+    disk the build fails on that pin, and a run that cannot pass the gate is not
+    verifiable, whatever its own manifest says.
+    """
+    runs = _runs()
+    assert "tape_1s" in runs["R_CONF_1"]["pins"]
+    checks = _pin_checks()
+    checks["tape_1s"] = validate.PIN_MISMATCH
+
+    diagnostics = _errors(validate.evaluate(_facts(pin_checks=checks)))
+
+    assert _subjects(diagnostics, "PIN.MISMATCH") == ["tape_1s"]
+
+
+def test_a_verdict_over_a_finding_whose_run_was_invalidated_cannot_stand() -> None:
+    """R5.2: invalidating the run orphans the Finding, and the Verdict with it.
+
+    V1 is accepted and cites F1. Once F1's run is invalidated the Finding is an
+    orphan, so the gate refuses the corpus and the accepted Verdict cannot be
+    honoured — the error is what stops it, not a rewrite of the Verdict.
+    """
+    runs = _runs()
+    runs["R_CONF_1"]["state"] = "invalidated"
+    manifest = _manifest()
+    verdict = _entry(manifest, "verdict", "V1")
+    assert verdict["findings"] == ["F1"]
+    assert verdict["state"] == "accepted"
+
+    diagnostics = _errors(validate.evaluate(_facts(runs=runs)))
+
+    assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]
+
+
 def test_finding_over_an_exploratory_run_cannot_be_attested() -> None:
     runs = _runs()
     runs["R_CONF_1"]["class"] = "exploratory"
