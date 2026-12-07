@@ -43,6 +43,10 @@ VERBS = (
 #: ``gate`` are implemented (W5-A) and are tested in ``tests/test_check_doctor.py``;
 #: ``release``, ``retire`` and ``reopen`` are implemented (W6-A) and are tested in
 #: ``tests/test_release_retire.py``.
+#:
+#: R10.2's evidence quotes the assertion inside
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number: keep this
+#: block and ``STUBS`` the same length, or move that pointer in the same edit.
 STUBS = (
     (("catalog",), "catalog"),
     (("adopt", "--scan", "."), "adopt"),
