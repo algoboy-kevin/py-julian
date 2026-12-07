@@ -22,7 +22,7 @@ transport and lifecycle enforced by a CLI that knows nothing about the research 
 | template | hermetic research-repo scaffold, version `res-v1` | `src/julian/__init__.py` |
 | product model | requirements, specs, PRD, reviews | `.david/` + `docs/` |
 | CI | `pytest` + `david acceptance` | `.github/workflows/gates.yml` |
-| **not implemented** | `check`, `doctor`, `catalog`, `attach`, `init`, `new` bodies | cards `t_96dc98e6`, `t_7e41b486`, `t_2e1cc661`, `t_ad749abf` |
+| **not implemented** | `check`, `doctor`, `catalog`, `attach`, `init`, `new` bodies | cards `t_42c282bf`, `t_e429eef2`, `t_c1f9a7f5`, `t_fdf8b320` |
 
 ## Install
 
@@ -41,7 +41,7 @@ uv sync --all-groups
 ```bash
 julian --version
 julian --help
-julian init marbles-towhee --host both      # exits 2: card t_ad749abf
+julian init marbles-towhee --host both      # exits 2: card t_fdf8b320
 ```
 
 ## Docs

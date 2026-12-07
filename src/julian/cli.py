@@ -67,7 +67,7 @@ def init(slug, title, target, host, data_repo, res_id, git):
     run.py instead of importing one, and writes no code the repository cannot
     read on its own.
     """
-    _scaffold("init", "t_ad749abf")
+    _scaffold("init", "t_fdf8b320")
 
 
 @main.command()
@@ -75,7 +75,7 @@ def init(slug, title, target, host, data_repo, res_id, git):
 @click.option("--tag", default="", help="Selector for a run (one word, e.g. baseline).")
 def new(kind, tag):
     """Spawn one item from the current repository's template."""
-    _scaffold("new", "t_ad749abf")
+    _scaffold("new", "t_fdf8b320")
 
 
 @main.command()
@@ -88,7 +88,7 @@ def new(kind, tag):
               help="Also push the metadata to the remotes (topics, dataset card).")
 def attach(venues, assets, methods, code_host, data_host, push):
     """Attach catalogue metadata to this repository, and optionally to its remotes."""
-    _scaffold("attach", "t_2e1cc661")
+    _scaffold("attach", "t_c1f9a7f5")
 
 
 @main.command()
@@ -98,14 +98,14 @@ def check(as_json):
 
     Exit 0 clean, 2 on any finding.
     """
-    _scaffold("check", "t_96dc98e6")
+    _scaffold("check", "t_42c282bf")
 
 
 @main.command()
 @click.option("--json", "as_json", is_flag=True, default=False, help="Machine-readable output.")
 def doctor(as_json):
     """Report what check cannot: unmanaged files, template drift, single-copy evidence."""
-    _scaffold("doctor", "t_96dc98e6")
+    _scaffold("doctor", "t_42c282bf")
 
 
 @main.command()
@@ -119,4 +119,4 @@ def catalog(roots, register, out, as_json):
     The index is derived, never authored: deleting it and rebuilding must
     produce the same bytes.
     """
-    _scaffold("catalog", "t_7e41b486")
+    _scaffold("catalog", "t_e429eef2")
