@@ -74,6 +74,42 @@ never move bytes. `init` writes locally and records the intended hosts; creating
 bytes stays with the tools that already do it. The gates still hold, because a pin is only *verified*
 once the bytes have arrived: julian checks what is there, it never puts it there.
 
+### 2.3 A research repository is not a david workspace {#david-boundary}
+
+`david` governs **product** repositories: requirements, features, specs, reviews and the documents
+that describe them, under `docs/requirements/`, `docs/supporting/` and `.david/`. A research
+repository is governed by julian and holds a Thesis instead. The two never share a repository, and
+they do not even share a directory convention:
+
+| | david (product) | julian (research) |
+|---|---|---|
+| prose lives in | `docs/` | `notes/` |
+| identity file | `.david/config.yaml` | `RESEARCH.toml` |
+| evidence | `file:line` at a revision | run lineage, pins and digests |
+| front page | the product doc | `README.md`, staged by Thesis state |
+
+The boundary is enforced, not merely stated:
+
+- `init` **refuses** a target that already contains `.david/` or `docs/requirements/` — that is a
+  product repo, and scaffolding a Thesis into it would put two id spaces (`DOC1` exists in both),
+  two front pages (`README.md`) and two notions of evidence in one tree.
+- **julian writes no `docs/` directory at all** (owner ruling, 2026-12-07). Every markdown file a
+  research repository carries lives under `notes/`: the thesis note, finding prose, reviews, dated
+  notes and the handover. `docs/` is david's namespace, and a scaffold that creates one is a bug.
+- julian **never writes** `.david/`, `docs/requirements/`, `docs/supporting/` or `AGENTS.md`.
+- `doctor` reports a `.david/` directory, or a `docs/` directory it did not expect, as a boundary
+  violation rather than a curiosity.
+
+The one exception is `README.md` at the root: GitHub renders it there and a HuggingFace dataset card
+must be the repository's root `README.md`, so the front page cannot move into `notes/`. Everything
+else is under `notes/`.
+
+The tool's own repository (`py-julian`) is a product repo with a david corpus — that is where the
+tool's requirements live, and it is not a research repository (§19). The separation is what keeps
+`david doctor`'s unmanaged-file report and julian's staged-README gate from ever describing the same
+tree: measured on a scratch repo, a julian-shaped scaffold inside a david workspace is reported by
+`david doctor` as an unmanaged document — two tools, one tree, two contradictory verdicts.
+
 ## 3. Who uses it {#who}
 
 The owner, who starts the Thesis and rules on Verdicts — and a dispatched agent worker, who is the real
@@ -290,9 +326,11 @@ Three rules make it enforceable:
 At `release publish` the README is snapshotted into the Release, so the version a reader sees in three
 years is the one that was validated — not whatever was edited afterwards.
 
-Root-level companions are governed too: `HANDOVER.md` is the state document (resume sections, freshness
-against the latest run and Release) and dated `notes/` is history. Neither may carry the results
-section; the README is the only front page.
+All research prose lives under `notes/` — the thesis note, finding prose, reviews, dated notes and
+`notes/HANDOVER.md` (the state document: resume sections, freshness against the latest run and
+Release). Only `README.md` sits at the root, because it is the front page on both hosts. None of the
+notes may carry the results section; the README is the only front page, and `docs/` never exists in a
+research repository (§2.3).
 
 ## 8. The manifest {#manifest}
 
@@ -433,7 +471,7 @@ duplicates and refuses to treat either as authoritative.
 | id | requirement | proof |
 |---|---|---|
 | NF1 | `julian --help` imports no analysis library | a test asserts the import set |
-| NF2 | startup under 120 ms median | `make smoke` |
+| NF2 | startup under 120 ms (fastest of five runs; the check skips only when the interpreter's own startup exceeds 70 ms, i.e. the machine is loaded) | `make smoke` |
 | NF3 | dependency allowlist `click`, `tomlkit`; anything else import-on-demand | test |
 | NF4 | Python ≥ 3.11, `uv tool install`, no daemon | CI |
 | NF5 | an unimplemented verb exits 2 naming its card | parametrised test |
@@ -463,13 +501,18 @@ duplicates and refuses to treat either as authoritative.
 15. `reopen` restores an active Thesis with its history intact.
 16. An agent given a card and the repository can complete a confirmatory run and a Findings table
     without inventing a path.
+17. `init` into a directory holding `.david/` or `docs/requirements/` is refused and names the
+    boundary; a fresh scaffold contains no `docs/` directory at all, no `.david/` and no `AGENTS.md`,
+    and every markdown file it writes other than `README.md` lives under `notes/` (PRD §2.3).
 
 ## 14. What the tool refuses to do {#refusals}
 
 Run launching or dispatching, entrypoint registries, data ingestion or conversion, cache management,
 push/pull/LFS/remote creation, findings generation, domain-specific venue semantics, deployment
 lifecycles, a central mutable database, hosted truth services, pre-registration gates on exploration,
-and any in-place rewrite of a frozen Claim, a published Release or an invalidated Finding.
+and any in-place rewrite of a frozen Claim, a published Release or an invalidated Finding. It also
+refuses to be a second governance tool in a product repository: no scaffolding into a david
+workspace, no `docs/` directory at all, no `.david/` and no `AGENTS.md` (§2.3).
 
 ## 15. Decisions taken from the consultations {#decisions}
 
@@ -498,6 +541,8 @@ and any in-place rewrite of a frozen Claim, a published Release or an invalidate
 | 21 | Staged README with a section contract per Thesis stage | **adopted by the owner** (v3, §7) |
 | 22 | Two init modes: GitHub repository or HuggingFace repository | **adopted by the owner** (v3, §2.1) |
 | 23 | Push/pull and remote management out of scope | **adopted by the owner** (v3, §2.2); no `push`/`pull`/`sync` verb |
+| 24 | A research repository is never a david workspace | **adopted by the owner** (v3, §2.3): `init` refuses `.david/` or `docs/requirements/`, julian writes no `docs/` at all, `doctor` reports the violation |
+| 25 | Research prose lives under `notes/`, never `docs/` | **adopted by the owner** (v3, §2.3, §7): `docs/` is david's namespace; only `README.md` stays at the root, because GitHub renders it and HuggingFace requires the dataset card there |
 
 ## 16. Open questions {#questions}
 
@@ -542,3 +587,9 @@ and any in-place rewrite of a frozen Claim, a published Release or an invalidate
 This repository's david corpus carries the **tool's** requirements (`R#`), which are different objects
 from a research's Claims and live only here. Research repositories carry Theses, Claims, Probes and the
 rest of §6 — and no requirements.
+
+That is the boundary of §2.3 in practice: this repository is a product repo (david, `docs/requirements`,
+`docs/supporting`, `AGENTS.md`), and a research repository is not. Nothing is shared between the two
+governance models — not a document id (`DOC1` is david's here and would be julian's there), not a front
+page, not a directory. An agent that cannot find `RESEARCH.toml` is in a product repo; an agent that
+finds `.david/` in a research repo has crossed a line the tool refuses to cross.
