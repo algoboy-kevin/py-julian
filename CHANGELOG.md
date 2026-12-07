@@ -5,18 +5,27 @@ schema version is separate and is named in every entry that touches it.
 
 ## Unreleased
 
-**PRD v2 — the complete product design, after consultation.**
+**PRD v3 — the complete product design after the second consultation and the case matrix.**
 
-- The object model is settled: Thesis, Claim, dataset pin, Dependency, Run, Finding, Verdict, Review,
-  Document, Release. Relations, per-object lifecycles and the five fail-closed rules are in DOC1 §6.
-- Thesis and Claim are separated: a repository houses one enduring question across claim revisions.
-- Runs split into exploratory (recorded, cannot attest) and confirmatory (pre-registered, can back a
-  Verdict). Freezes anchor in append-only history, not in rewritable metadata.
-- The catalogue-versus-tombstone contradiction is resolved: the permanent record is the published
-  Release on the artifact host, not a row in a derived index.
-- `docs/requirements/` now carries R1–R10 for the tool (`david validate` 12 files, 0 problems).
-- Consultation memo: `notes/consultation-antigravity-neon.md` (gemini-4-neon, antigravity-oauth).
-  Every proposal and its ruling is recorded in DOC1 §14; five questions remain open in §15.
+- **Eleven objects**, adding **Probe** (apparatus checks that retract the runs they invalidate).
+  `notes/consultation-2-antigravity-neon.md` records the thirteen holes it closed against `quantlab`.
+- **Pins became real:** multi-file collections, named gaps, fidelity, format-equivalence digests,
+  parent lineage, producer, and the **read slice** a run records — pinning a capture is not pinning
+  the slice.
+- **Runs gained a verification class** (bound to one confirmatory run), completion states, clean-tree
+  enforcement and typed supersession (cosmetic vs bug).
+- **Staged README contract** (owner): the front page's required sections change with the Thesis stage —
+  exploring starts at abstract+method, concluded leads with data+results, and a Release snapshots the
+  README digest so a later edit is detectable.
+- **Two init modes** (owner): `--host github`, `--host hf`, `--host both`; the manifest is identical
+  except `[host]`.
+- **Transport is out of scope** (owner): no push, pull, LFS, credentials or remote creation; the `sync`
+  verb is removed and julian reads remotes, never writes them.
+- **Dependency pinning reversed:** a Dependency may target a Release, a verified remote pin, or an
+  external engine — never a mutable ref.
+- `notes/use-cases.md`: 60 "what happens if…" cases mapped to verbs, with the gaps they close and the
+  two limits no verifier can cross.
+- Five questions remain open in DOC1 §16.
 
 Nothing in this section is implemented.
 
