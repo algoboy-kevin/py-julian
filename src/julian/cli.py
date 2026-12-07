@@ -28,7 +28,8 @@ EPILOG = (
 
 #: The closed v3 verb surface (PRD §9) and the kanban card that owns each
 #: remaining stub. ``init`` and ``new`` are implemented (W2-A) and are gone;
-#: ``release``, ``retire`` and ``reopen`` are implemented (W6-A).
+#: ``release``, ``retire`` and ``reopen`` are implemented (W6-A); ``catalog``,
+#: ``adopt`` and ``alias`` are implemented (W8).
 CARDS: dict[str, str] = {
     "freeze": "t_db099b43",
     "probe": "t_db099b43",
@@ -37,9 +38,6 @@ CARDS: dict[str, str] = {
     "check": "t_1c12cb0a",
     "doctor": "t_1c12cb0a",
     "gate": "t_1c12cb0a",
-    "catalog": "t_402b1456",
-    "adopt": "t_402b1456",
-    "alias": "t_ee566be8",
     "attach": "t_7afd0b7f",
 }
 
@@ -1343,26 +1341,364 @@ def reopen(reason: str) -> None:
 
 
 @main.command()
-def catalog() -> None:
+@click.argument("paths", nargs=-1)
+@click.option(
+    "--out",
+    "out_dir",
+    default=None,
+    help="Write index.json and INDEX.md into this directory.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Print machine-readable JSON instead of Markdown.",
+)
+def catalog(paths: tuple[str, ...], out_dir: str | None, as_json: bool) -> None:
     """Rebuild the derived index; report id collisions.
 
     The index is derived, never authored: deleting it and rebuilding must
     produce the same bytes.
     """
-    _refuse("catalog")
+    from pathlib import Path
+
+    from julian import catalog as _catalog
+    from julian import templates
+
+    seed_path = templates.catalogue_path()
+    roots = [Path(item) for item in paths] if paths else _catalog.seed(seed_path)
+    built = _catalog.build(roots, seed_path)
+    if out_dir is not None:
+        _catalog.write(built, out_dir)
+    click.echo(
+        _catalog.render_json(built) if as_json else _catalog.render_markdown(built),
+        nl=False,
+    )
+    if as_json:
+        for diagnostic in built.diagnostics:
+            if diagnostic.is_error:
+                click.echo(_diagnostic_line(diagnostic), err=True)
+        failed = built.has_errors
+    else:
+        failed = _print_diagnostics(built.diagnostics)
+    if failed:
+        raise SystemExit(2)
+
+
+def _scan_david_boundaries(directory) -> list:
+    """Find ``.david/`` or ``docs/requirements/`` directories without ``RESEARCH.toml``.
+
+    ``catalog.scan`` checks ``templates.david_boundary`` only on directories that
+    hold ``RESEARCH.toml``, while a sibling product repository under a scanned
+    parent tree has no ``RESEARCH.toml``. Checking the tree before writing
+    ensures ``adopt --scan`` refuses the tree before touching the seed.
+    """
+    import os
+    from pathlib import Path
+
+    from julian import catalog as _catalog
+    from julian import templates
+    from julian.model import Diagnostic
+
+    base = Path(directory)
+    problems: list[Diagnostic] = []
+    for current, names, files in os.walk(base):
+        here = Path(current)
+        depth = len(here.relative_to(base).parts)
+        names[:] = sorted(name for name in names if name not in _catalog.SKIP_DIRECTORIES)
+        boundary = templates.david_boundary(here)
+        if boundary:
+            if _catalog.MANIFEST_NAME not in files:
+                problems.append(
+                    Diagnostic(
+                        "CATALOG.DAVID_WORKSPACE",
+                        "error",
+                        subject=here.name,
+                        hint=(
+                            f"{here.name} holds {boundary}/, which marks a david product"
+                            " workspace; a research repository is governed by julian and"
+                            " holds a Thesis instead (PRD §2.3)"
+                        ),
+                    )
+                )
+            names[:] = []
+            continue
+        if _catalog.MANIFEST_NAME in files or depth >= _catalog.MAX_SCAN_DEPTH:
+            names[:] = []
+    return problems
 
 
 @main.command()
-@click.option("--scan", "scan", default=None, help="Directory to scan for unlisted repositories.")
-def adopt(scan: str | None) -> None:
+@click.argument("target", required=False, default=None)
+@click.option(
+    "--scan",
+    "scan_path",
+    is_flag=False,
+    flag_value="__FLAG__",
+    default=None,
+    help="Directory to scan for unlisted repositories.",
+)
+def adopt(target: str | None, scan_path: str | None) -> None:
     """Bring an existing directory into the model without inventing content."""
-    _refuse("adopt")
+    from pathlib import Path
+
+    from julian import catalog as _catalog
+    from julian import templates
+    from julian.model import Diagnostic
+
+    seed_path = templates.catalogue_path()
+
+    if scan_path is None:
+        if target is None:
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "CATALOG.NOT_A_REPO",
+                        "error",
+                        subject="adopt",
+                        hint="provide a repository or directory path (e.g. `julian adopt --scan <root>`)",
+                    )
+                ]
+            )
+            raise SystemExit(2)
+        chosen = Path(target)
+        scan_mode = False
+    elif scan_path == "__FLAG__":
+        if target is None:
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "CATALOG.NOT_A_REPO",
+                        "error",
+                        subject="adopt",
+                        hint="pass a directory path with `--scan` (e.g. `julian adopt PATH --scan`)",
+                    )
+                ]
+            )
+            raise SystemExit(2)
+        chosen = Path(target)
+        scan_mode = True
+    else:
+        if target is not None:
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "CATALOG.NOT_A_REPO",
+                        "error",
+                        subject="adopt",
+                        hint="pass the path once, either as `julian adopt PATH --scan` or `julian adopt --scan PATH`",
+                    )
+                ]
+            )
+            raise SystemExit(2)
+        chosen = Path(scan_path)
+        scan_mode = True
+
+    if not scan_mode:
+        try:
+            _catalog.adopt(chosen, seed_path)
+        except _catalog.CatalogError as error:
+            _print_diagnostics([error.diagnostic])
+            raise SystemExit(2)
+        report = _catalog.scan(chosen, seed_path)
+        if report.found:
+            entry = report.found[0]
+            click.echo(f"adopted {entry.id} {entry.slug}")
+        else:
+            click.echo(f"adopted {chosen.name}")
+        return
+
+    if not chosen.exists() or not chosen.is_dir():
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.NOT_A_REPO",
+                    "error",
+                    subject=chosen.name or str(chosen),
+                    hint=f"{chosen.name or chosen} is not an existing directory",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    report = _catalog.scan(chosen, seed_path)
+    problems = list(report.problems) + _scan_david_boundaries(chosen)
+    if problems:
+        _print_diagnostics(sorted(problems, key=Diagnostic.sort_key))
+        raise SystemExit(2)
+
+    if not report.found:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.NOT_A_REPO",
+                    "error",
+                    subject=chosen.name or str(chosen),
+                    hint=f"{chosen.name or chosen} contains no {_catalog.MANIFEST_NAME}",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    missing_identity = [
+        Diagnostic(
+            "CATALOG.NOT_A_REPO",
+            "error",
+            subject=entry.root.name,
+            hint=(
+                f"{entry.root.name}/{_catalog.MANIFEST_NAME} records no id or slug,"
+                " so the repository has no identity to list"
+            ),
+        )
+        for entry in report.found
+        if not entry.registered and not entry.id
+    ]
+    if missing_identity:
+        _print_diagnostics(missing_identity)
+        raise SystemExit(2)
+
+    for entry in report.found:
+        if entry.registered:
+            click.echo(f"already adopted {entry.id} {entry.slug}")
+            continue
+        try:
+            _catalog.adopt(entry.root, seed_path)
+        except _catalog.CatalogError as error:
+            _print_diagnostics([error.diagnostic])
+            raise SystemExit(2)
+        click.echo(f"adopted {entry.id} {entry.slug}")
 
 
 @main.command()
-def alias() -> None:
+@click.argument("target", required=False, default=None)
+@click.argument("name", metavar="ALIAS", required=False, default=None)
+def alias(target: str | None, name: str | None) -> None:
     """Record a repository rename so old citations resolve."""
-    _refuse("alias")
+    from pathlib import Path
+
+    from julian import catalog as _catalog
+    from julian import manifest, templates
+    from julian.model import Diagnostic
+
+    if not target or not name or not name.strip():
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.NOT_A_REPO",
+                    "error",
+                    subject="alias",
+                    hint="usage: julian alias TARGET ALIAS — identify a listed repository and its short alias",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    clean_name = name.strip()
+    seed_path = templates.catalogue_path()
+    doc, diags = manifest.load(seed_path)
+    if doc is None:
+        code = "CATALOG.NOT_A_REPO"
+        hint = f"no catalogue seed at {seed_path.name}; adopt a repository first"
+        if diags and diags[0].code != "MANIFEST.MISSING":
+            code = "CATALOG.MANIFEST"
+            hint = diags[0].hint
+        _print_diagnostics([Diagnostic(code, "error", subject=target, hint=hint)])
+        raise SystemExit(2)
+
+    entries = doc.get(_catalog.SEED_TABLE)
+    if not hasattr(entries, "items"):
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.NOT_A_REPO",
+                    "error",
+                    subject=target,
+                    hint="catalogue seed records no [repos] entries; adopt a repository first",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    try:
+        target_resolved: Path | None = Path(target).resolve()
+    except OSError:
+        target_resolved = None
+
+    matches: list[str] = []
+    for key, entry in entries.items():
+        if not hasattr(entry, "get"):
+            continue
+        key_str = str(key)
+        entry_id = str(entry.get("id") or "")
+        entry_slug = str(entry.get("slug") or "")
+        entry_alias = str(entry.get("alias") or "")
+        if target in (key_str, entry_id, entry_slug, entry_alias):
+            matches.append(key_str)
+            continue
+        if target_resolved is not None:
+            try:
+                if Path(key_str).resolve() == target_resolved:
+                    matches.append(key_str)
+            except OSError:
+                pass
+
+    if not matches:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.NOT_A_REPO",
+                    "error",
+                    subject=target,
+                    hint=f"{target!r} is not listed in the catalogue seed; adopt it first",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    if len(matches) > 1:
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "CATALOG.ID_CLASH",
+                    "error",
+                    subject=target,
+                    hint=f"{target!r} matches {len(matches)} catalogue entries; identify it by path or slug",
+                )
+            ]
+        )
+        raise SystemExit(2)
+
+    chosen_key = matches[0]
+    for key, entry in entries.items():
+        key_str = str(key)
+        if key_str == chosen_key or not hasattr(entry, "get"):
+            continue
+        if clean_name in (
+            str(entry.get("alias") or ""),
+            str(entry.get("id") or ""),
+            str(entry.get("slug") or ""),
+        ):
+            other = str(entry.get("id") or entry.get("slug") or key_str)
+            _print_diagnostics(
+                [
+                    Diagnostic(
+                        "CATALOG.DUPLICATE",
+                        "error",
+                        subject=clean_name,
+                        hint=f"alias {clean_name!r} is already claimed by {other}",
+                    )
+                ]
+            )
+            raise SystemExit(2)
+
+    chosen_entry = entries[chosen_key]
+    chosen_entry["alias"] = clean_name
+    manifest.dump(doc, seed_path)
+    entry_id = str(chosen_entry.get("id") or "")
+    entry_slug = str(chosen_entry.get("slug") or "")
+    label = f"{entry_id} ({entry_slug})".strip() if entry_id else entry_slug or chosen_key
+    click.echo(f"aliased {label} -> {clean_name}")
 
 
 @main.command()
