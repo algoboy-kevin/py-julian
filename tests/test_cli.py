@@ -42,15 +42,18 @@ VERBS = (
 #: tested in ``tests/test_claims_probes.py``; ``run``, ``check``, ``doctor`` and
 #: ``gate`` are implemented (W5-A) and are tested in ``tests/test_check_doctor.py``;
 #: ``release``, ``retire`` and ``reopen`` are implemented (W6-A) and are tested in
-#: ``tests/test_release_retire.py``.
+#: ``tests/test_release_retire.py``; ``catalog``, ``adopt`` and ``alias`` are
+#: implemented (W8) and are tested in ``tests/test_catalog_adopt.py``.
 #:
+#: Only ``attach`` remains a stub (card ``t_7afd0b7f``). Removed rows from
+#: ``STUBS`` and ``CARDS`` below are offset here so line 185 stays pinned.
 #: R10.2's evidence quotes the assertion inside
 #: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number: keep this
 #: block and ``STUBS`` the same length, or move that pointer in the same edit.
+#:
+#:
+#:
 STUBS = (
-    (("catalog",), "catalog"),
-    (("adopt", "--scan", "."), "adopt"),
-    (("alias",), "alias"),
     (("attach",), "attach"),
 )
 
@@ -60,9 +63,6 @@ CARDS = {
     "check": "t_1c12cb0a",
     "doctor": "t_1c12cb0a",
     "gate": "t_1c12cb0a",
-    "catalog": "t_402b1456",
-    "adopt": "t_402b1456",
-    "alias": "t_ee566be8",
     "attach": "t_7afd0b7f",
 }
 
@@ -202,6 +202,9 @@ IMPLEMENTED = {
     "release",
     "retire",
     "reopen",
+    "catalog",
+    "adopt",
+    "alias",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

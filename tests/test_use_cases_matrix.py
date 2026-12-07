@@ -40,9 +40,6 @@ CARDS = {
     "release": "t_ba46b0e7",
     "retire": "t_ba46b0e7",
     "reopen": "t_ba46b0e7",
-    "catalog": "t_402b1456",
-    "adopt": "t_402b1456",
-    "alias": "t_ee566be8",
     "attach": "t_7afd0b7f",
 }
 
@@ -542,38 +539,58 @@ def g6_reopening_a_retired_thesis(ws: Workspace) -> None:
 
 @scenario("H1")
 def h1_rebuilding_the_index(ws: Workspace) -> None:
-    """The catalogue verb is declared and refuses with its card; the engine is unwired."""
-    rebuilt = ws.run("catalog")
+    """Deleting the derived index and rebuilding it produces the same bytes."""
+    out = ws.tmp / "index"
+    first = ws.run("catalog", "--out", out, ws.root)
+    assert first.exit_code == 0, _text(first)
+    before = {name: (out / name).read_bytes() for name in ("index.json", "INDEX.md")}
+    for name in ("index.json", "INDEX.md"):
+        (out / name).unlink()
 
-    assert rebuilt.exit_code == 2
-    assert _stderr(rebuilt) == f"catalog is not implemented yet: see card {CARDS['catalog']}\n"
+    rebuilt = ws.run("catalog", "--out", out, ws.root)
+
+    assert rebuilt.exit_code == 0, _text(rebuilt)
+    assert {name: (out / name).read_bytes() for name in ("index.json", "INDEX.md")} == before
 
 
 @scenario("H2")
 def h2_two_repositories_minting_the_same_id(ws: Workspace) -> None:
-    """Id collision reporting waits on the catalogue card, so the verb refuses first."""
-    reported = ws.run("catalog")
+    """Two repositories claiming one id report CATALOG.ID_CLASH and neither wins."""
+    other = ws.tmp / "other-study"
+    shutil.copytree(FIXTURE, other)
+    ws.edit('slug     = "tape-queue"', 'slug     = "other-study"', root=other)
+
+    reported = ws.run("catalog", ws.root, other)
 
     assert reported.exit_code == 2
-    assert _stderr(reported) == f"catalog is not implemented yet: see card {CARDS['catalog']}\n"
+    err = _stderr(reported)
+    assert "CATALOG.ID_CLASH RES-001:" in err
+    assert "tape-queue" in err and "other-study" in err
+    assert len([line for line in reported.stdout.splitlines() if line.startswith("| RES-001 |")]) == 2
 
 
 @scenario("H3")
 def h3_adopting_an_existing_directory(ws: Workspace) -> None:
-    """Adoption is a stub: it refuses with its card and synthesises nothing."""
-    adopted = ws.run("adopt", "--scan", ".")
+    """Adoption records identity in the seed and writes nothing inside the repo."""
+    before = (ws.root / "RESEARCH.toml").read_bytes()
 
-    assert adopted.exit_code == 2
-    assert _stderr(adopted) == f"adopt is not implemented yet: see card {CARDS['adopt']}\n"
+    adopted = ws.run("adopt", "--scan", ws.root)
+
+    assert adopted.exit_code == 0, _text(adopted)
+    assert "RES-001" in _text(adopted) and "tape-queue" in _text(adopted)
+    assert (ws.root / "RESEARCH.toml").read_bytes() == before
 
 
 @scenario("H5")
 def h5_recording_a_rename_as_an_alias(ws: Workspace) -> None:
-    """No alias rule yet: the verb is declared and names its card."""
-    aliased = ws.run("alias")
+    """Recording a rename writes an alias in the seed while keeping the slug immutable."""
+    assert ws.run("adopt", "--scan", ws.root).exit_code == 0
 
-    assert aliased.exit_code == 2
-    assert _stderr(aliased) == f"alias is not implemented yet: see card {CARDS['alias']}\n"
+    aliased = ws.run("alias", "RES-001", "renamed-queue")
+
+    assert aliased.exit_code == 0, _text(aliased)
+    seed = tomllib.loads((ws.tmp / "home" / ".config" / "julian" / "repos.toml").read_text(encoding="utf-8"))
+    assert seed["repos"][str(ws.root.resolve())]["alias"] == "renamed-queue"
 
 
 # --- I. agent behaviour -----------------------------------------------------
@@ -699,11 +716,14 @@ def k3_julian_creates_no_remote_and_has_no_push_verb(ws: Workspace) -> None:
 
 @scenario("K5")
 def k5_moving_a_repository_to_another_host(ws: Workspace) -> None:
-    """A host move would be an alias; ``alias`` is declared and names its card."""
-    aliased = ws.run("alias")
+    """A host move is recorded as an alias in the local seed."""
+    assert ws.run("adopt", "--scan", ws.root).exit_code == 0
 
-    assert aliased.exit_code == 2
-    assert _stderr(aliased) == f"alias is not implemented yet: see card {CARDS['alias']}\n"
+    aliased = ws.run("alias", "RES-001", "hf:owner/res-001-tape-queue")
+
+    assert aliased.exit_code == 0, _text(aliased)
+    seed = tomllib.loads((ws.tmp / "home" / ".config" / "julian" / "repos.toml").read_text(encoding="utf-8"))
+    assert seed["repos"][str(ws.root.resolve())]["alias"] == "hf:owner/res-001-tape-queue"
 
 
 @scenario("K6")
