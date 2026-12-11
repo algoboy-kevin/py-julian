@@ -10,8 +10,9 @@ produced it as ``producer``; invalidation cascades along that lineage.
 The manifest is the only record. Every write goes through :mod:`julian.manifest`
 (the sole ``tomlkit`` seam), so existing comments and key order survive a rewrite,
 and a refused write leaves the file's bytes untouched. This module moves no
-bytes: :func:`verify` may *read* a remote through a caller-supplied ``fetcher``,
-and nothing here can write to one.
+bytes: :func:`verify` may *read* a remote through a caller-supplied ``fetcher``
+and ``lister``, records the two flags a match proves, and nothing here can write
+to a remote.
 
 Digest contracts belong to :mod:`julian.hashing` and are unchanged. A single-file
 pin is the SHA-256 of the file's bytes; a collection pin is
@@ -51,8 +52,9 @@ moves or fetches a byte while doing it.
 
 Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
-``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNREACHABLE``,
-``PIN.UNKNOWN``, ``PIN.GAP``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
+``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNVERIFIABLE``,
+``PIN.REMOTE_AUTH``, ``PIN.REMOTE_NOT_FOUND``, ``PIN.UNKNOWN``, ``PIN.GAP``,
+``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
 ``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
 ``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
 ``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT`` and ``DS.ADOPT``. Manifest problems keep
@@ -62,7 +64,7 @@ Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from julian import hashing, manifest
@@ -74,6 +76,7 @@ __all__ = [
     "DATASET",
     "SELF",
     "ABSENT",
+    "RemoteReadError",
     "add",
     "adopt",
     "adoptions",
@@ -85,6 +88,7 @@ __all__ = [
     "data_home",
     "declaration_hint",
     "forget",
+    "hf_url",
     "local_absence",
     "resolve",
     "resolve_pin",
@@ -1254,6 +1258,450 @@ def _verify_local(root: Path, name: str, entry: Any) -> list[Diagnostic]:
     return diagnostics
 
 
+# --- verify: the remote (injected seams, one network entry point) ----------
+
+#: Environment variables a HuggingFace token is read from, in order (S18).
+TOKEN_ENV = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+
+#: The host that owns an ``hf:`` repository; the token travels nowhere else.
+HF_HOST = "huggingface.co"
+
+#: Where a repository file is served at a revision (S18's one mapping).
+HF_DATASETS = "https://huggingface.co/datasets"
+
+#: The tree endpoint a collection's member listing comes from (S18).
+HF_API = "https://huggingface.co/api/datasets"
+
+
+class RemoteReadError(Exception):
+    """A remote read failed: the diagnostic code it means, plus a safe hint.
+
+    The default fetcher and lister raise this instead of leaking an HTTP or
+    socket exception, so a 401, a 403 and a 404 stay three distinct findings
+    (S18). ``hint`` never carries a credential: the token travels as a header,
+    and a URL quoted in a message is redacted of userinfo and query string.
+    """
+
+    def __init__(self, code: str, hint: str) -> None:
+        super().__init__(hint)
+        self.code = code
+        self.hint = hint
+
+
+def _host_of(url: str) -> str:
+    """The lowercase host of ``url``, or ``""`` when it cannot be parsed."""
+    import urllib.parse
+
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _redact_url(url: str) -> str:
+    """``url`` without userinfo, query or fragment: safe to put in a hint."""
+    import urllib.parse
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<unreadable url>"
+    netloc = parts.hostname or ""
+    try:
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+    except ValueError:
+        netloc = parts.hostname or ""
+    shown = urllib.parse.urlunsplit((parts.scheme or "https", netloc, parts.path, "", ""))
+    return shown or "<unreadable url>"
+
+
+def _hub_token() -> str:
+    """The HuggingFace token from the environment, else the downloader's store.
+
+    The environment wins (``HF_TOKEN``, then ``HUGGING_FACE_HUB_TOKEN``); the
+    fallback is the same file ``huggingface-cli login`` writes, so a machine
+    already logged in needs no second configuration. A missing token is ``""``,
+    never an error: the read itself reports what it needs (S18).
+    """
+    import os
+
+    for name in TOKEN_ENV:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    candidates: list[Path] = []
+    configured = os.environ.get("HF_TOKEN_PATH")
+    if configured:
+        candidates.append(Path(configured).expanduser())
+    home = os.environ.get("HF_HOME")
+    base = Path(home).expanduser() if home else Path("~/.cache/huggingface").expanduser()
+    candidates.append(base / "token")
+    for path in candidates:
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return ""
+
+
+def _hf_identity(remote: str) -> tuple[str, str, str] | None:
+    """``(owner, name, path)`` of an ``hf:`` remote, or ``None`` for anything else."""
+    text = (remote or "").strip()
+    if not text.lower().startswith("hf:"):
+        return None
+    parts = [part for part in text[3:].strip("/").split("/") if part]
+    if len(parts) < 2:
+        return None
+    return parts[0], parts[1], "/".join(parts[2:])
+
+
+def _remote_path(subpath: str, member: str) -> str:
+    """The repository path of ``member`` when the remote names ``subpath``.
+
+    The recorded remote names the pin's directory (the fixture's
+    ``hf:o/r/data/tape_raw/``) or the repository root (a dataset pin derives the
+    directory itself). A member that already sits under it is used unchanged —
+    that is the string the collection digest hashes. A member elsewhere is
+    joined by its file name, the only mapping a directory remote can state.
+    """
+    base = subpath.strip("/")
+    relpath = member.strip("/")
+    if not base or relpath == base or relpath.startswith(base + "/"):
+        return relpath
+    return f"{base}/{relpath.rsplit('/', 1)[-1]}"
+
+
+def hf_url(remote: str, revision: str, member: str) -> str:
+    """``hf:owner/name/<path>`` at ``revision`` -> the datasets resolve URL (S18).
+
+    Returns ``""`` when ``remote`` is not an ``hf:`` identity or ``revision`` is
+    empty, because a URL with no revision would silently read a moving branch.
+    """
+    identity = _hf_identity(remote)
+    if identity is None or not (revision or "").strip():
+        return ""
+    import urllib.parse
+
+    owner, name, subpath = identity
+    path = _remote_path(subpath, member)
+    return (
+        f"{HF_DATASETS}/{owner}/{name}/resolve/"
+        f"{urllib.parse.quote(revision.strip(), safe='')}/"
+        f"{urllib.parse.quote(path, safe='/')}"
+    )
+
+
+def _http_failure(code: int, url: str, *, token: str) -> RemoteReadError:
+    """Turn an HTTP status into the S18 finding it means (distinct messages)."""
+    shown = _redact_url(url)
+    if code == 401 and not token:
+        return RemoteReadError(
+            "PIN.REMOTE_AUTH",
+            f"{shown}: the dataset needs a token and none was found (HTTP 401);"
+            " set HF_TOKEN, or run `huggingface-cli login`",
+        )
+    if code == 401:
+        return RemoteReadError(
+            "PIN.REMOTE_AUTH",
+            f"{shown}: the token was refused (HTTP 401); it may be expired, or may"
+            " lack access to this repository",
+        )
+    if code == 403:
+        return RemoteReadError(
+            "PIN.REMOTE_AUTH",
+            f"{shown}: access refused (HTTP 403); the token was accepted but this"
+            " repository is not readable with it",
+        )
+    if code == 404:
+        return RemoteReadError(
+            "PIN.REMOTE_NOT_FOUND",
+            f"{shown}: no such path in the repository at the recorded revision"
+            " (HTTP 404)",
+        )
+    return RemoteReadError(
+        "PIN.REMOTE_UNVERIFIABLE", f"{shown}: the remote answered HTTP {code}"
+    )
+
+
+_REDIRECT_HANDLER: Any = None
+
+
+def _redirect_handler() -> Any:
+    """The redirect handler that drops the token on a cross-host hop (S18).
+
+    Built lazily so importing this module pulls in no network stack, and kept in
+    one instance so every read shares the same policy.
+    """
+    global _REDIRECT_HANDLER
+    if _REDIRECT_HANDLER is None:
+        import urllib.request
+
+        class _NoCrossHostToken(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                follow = super().redirect_request(req, fp, code, msg, headers, newurl)
+                if follow is not None and _host_of(follow.full_url) != _host_of(
+                    req.full_url
+                ):
+                    for key in [
+                        name for name in follow.headers if name.lower() == "authorization"
+                    ]:
+                        del follow.headers[key]
+                    follow.unredirected_hdrs.pop("Authorization", None)
+                return follow
+
+        _REDIRECT_HANDLER = _NoCrossHostToken()
+    return _REDIRECT_HANDLER
+
+
+def _http_open(url: str, token: str, timeout: float):
+    """Open ``url`` for reading: the module's one network entry point (S18).
+
+    A token is attached only for the host that owns the repository, and a
+    redirect to another host drops it, so a credential never follows a redirect
+    off ``huggingface.co``. Every HTTP status becomes a :class:`RemoteReadError`
+    with the code it means; a transport failure is ``PIN.REMOTE_UNVERIFIABLE``.
+    """
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url)
+    if token and _host_of(url) == HF_HOST:
+        request.add_header("Authorization", f"Bearer {token}")
+    opener = urllib.request.build_opener(_redirect_handler())
+    try:
+        return opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise _http_failure(exc.code, url, token=token) from None
+    except (urllib.error.URLError, OSError) as exc:
+        detail = getattr(exc, "reason", exc)
+        raise RemoteReadError(
+            "PIN.REMOTE_UNVERIFIABLE",
+            f"{_redact_url(url)}: could not be read: {detail}",
+        ) from None
+
+
+def _digest_response(response: Any) -> bytes | str:
+    """Hash a response body; return bytes when it is small enough to inspect.
+
+    A body of at most :data:`LFS_POINTER_LIMIT` bytes is returned as bytes so
+    the caller can recognise a served git-lfs pointer; a larger one is streamed
+    to its digest and never held in memory.
+    """
+    digest = hashlib.sha256()
+    head = b""
+    total = 0
+    block: bytes = response.read(hashing.CHUNK_SIZE)
+    while block:
+        if total < LFS_POINTER_LIMIT:
+            head += block[: LFS_POINTER_LIMIT - total]
+        total += len(block)
+        digest.update(block)
+        block = response.read(hashing.CHUNK_SIZE)
+    if total <= LFS_POINTER_LIMIT:
+        return head
+    return digest.hexdigest()
+
+
+def _fetch_digest(fetch: Any, url: str) -> tuple[str, bool]:
+    """One read through ``fetch``: ``(digest, served_a_pointer)``."""
+    result = fetch(url)
+    if isinstance(result, (bytes, bytearray, memoryview)):
+        payload = bytes(result)
+        if len(payload) < LFS_POINTER_LIMIT and payload.startswith(LFS_POINTER_PREFIX):
+            return "", True
+        return hashing.sha256_bytes(payload), False
+    return _remote_digest(result), False
+
+
+def _pin_directory(entry: Any) -> str:
+    """The repository directory a pin's members live under, POSIX-relative."""
+    recorded = str(entry.get("path") or "").strip("/")
+    if recorded and bool(entry.get("collection")):
+        return recorded
+    if recorded:
+        return str(PurePosixPath(recorded).parent) if "/" in recorded else ""
+    members = [str(path).strip("/") for path in (entry.get("paths") or [])]
+    if not members:
+        return ""
+    if len(members) == 1:
+        member = members[0]
+        return str(PurePosixPath(member).parent) if "/" in member else ""
+    common: list[str] = []
+    for parts in zip(*(member.split("/") for member in members)):
+        if all(part == parts[0] for part in parts):
+            common.append(parts[0])
+        else:
+            break
+    return "/".join(common)
+
+
+def _remote_for(entry: Any, doc: Any) -> tuple[str, str]:
+    """``(remote, recorded revision)`` a pin's bytes can be read at (S16/S18).
+
+    A recorded ``remote`` is used as it stands (a pin written before the dataset
+    contract). A pin on a declared dataset records none: its remote derives from
+    the dataset's identity and the pin's directory, and its revision is the
+    dataset's — there is no pin-level revision (S16).
+    """
+    recorded = _text(entry.get("remote"))
+    if recorded:
+        return recorded, ""
+    ident = dataset_of(entry)
+    if ident == SELF:
+        return "", ""
+    declaration = declaration_index(doc).get(ident)
+    if declaration is None:
+        return "", ""
+    repo = _text(declaration.get("repo"))
+    if not repo:
+        return "", ""
+    directory = _pin_directory(entry)
+    remote = repo.rstrip("/") + (f"/{directory}" if directory else "")
+    return remote, _text(declaration.get("revision"))
+
+
+def _head_revision(root: Path) -> str:
+    """The commit the study runs at: the implicit ``self`` dataset's revision."""
+    from julian import gitops
+
+    try:
+        return gitops.head_rev(root)
+    except Exception:  # git missing or unrunnable: unrecorded, never a crash
+        return ""
+
+
+def _listing_digest(listing: Any) -> str:
+    """The collection digest a remote member listing proves (S18).
+
+    ``listing`` is ``[(relpath, size, sha256)]``. Each triple becomes exactly the
+    canonical line :func:`julian.hashing.collection_digest` hashes locally, so a
+    remote and a local copy are compared by one format, not two.
+    """
+    lines: list[str] = []
+    for item in listing:
+        try:
+            relpath, size, digest = item
+        except (TypeError, ValueError):
+            raise RemoteReadError(
+                "PIN.REMOTE_UNVERIFIABLE",
+                "the remote listing is not (relpath, size, sha256) triples",
+            ) from None
+        lines.append(hashing.collection_line(str(relpath), int(size), str(digest)))
+    return hashing.collection_digest_from_lines(lines)
+
+
+def _member_mismatches(root: Path, members: list[str], listing: Any) -> list[str]:
+    """Members whose digest or size the remote listing contradicts (R13.3)."""
+    remote: dict[str, tuple[int, str]] = {}
+    for item in listing:
+        try:
+            relpath, size, digest = item
+        except (TypeError, ValueError):
+            continue
+        remote[str(relpath)] = (int(size), str(digest))
+    differing: list[str] = []
+    for member in members:
+        try:
+            local_size = (root / member).stat().st_size
+        except OSError:
+            differing.append(member)
+            continue
+        digest, problems = hashing.sha256_file(root / member)
+        if problems:
+            differing.append(member)
+            continue
+        listed = remote.get(member)
+        if listed is None or listed[0] != local_size or listed[1] != digest:
+            differing.append(member)
+    return differing
+
+
+def _record_remote_match(doc: Any, path: Path, entry: Any) -> None:
+    """Write ``replicated`` and ``verified`` on a proven match, atomically (S18).
+
+    Idempotent by construction: a pin that already records both flags is not
+    rewritten, so a second run leaves the manifest byte-identical.
+    """
+    if bool(entry.get("replicated")) and bool(entry.get("verified")):
+        return
+    entry["replicated"] = True
+    entry["verified"] = True
+    manifest.dump(doc, path)
+
+
+def _urllib_lister(
+    remote: str, revision: str, timeout: float = REMOTE_TIMEOUT
+) -> list[tuple[str, int, str]]:
+    """The member listing of an ``hf:`` remote at ``revision`` (S18).
+
+    Uses the repository's tree endpoint at the same revision. An LFS object's
+    recorded digest is its sha256; a file the API carries only a git blob id
+    for is streamed and hashed, because a blob id is not the digest the
+    collection format records.
+    """
+    identity = _hf_identity(remote)
+    if identity is None:
+        raise RemoteReadError(
+            "PIN.REMOTE_UNVERIFIABLE",
+            f"{_redact_url(remote)}: not an hf:owner/name remote, so it has no tree",
+        )
+    import json
+    import urllib.parse
+
+    owner, name, subpath = identity
+    url = f"{HF_API}/{owner}/{name}/tree/{urllib.parse.quote(revision.strip(), safe='')}"
+    if subpath:
+        url += "/" + urllib.parse.quote(subpath, safe="/")
+    url += "?recursive=true"
+    token = _hub_token()
+    with _http_open(url, token, timeout) as response:
+        body = response.read()
+    try:
+        document = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise RemoteReadError(
+            "PIN.REMOTE_UNVERIFIABLE",
+            f"{_redact_url(url)}: the tree endpoint did not return a JSON listing",
+        ) from None
+    if not isinstance(document, list):
+        raise RemoteReadError(
+            "PIN.REMOTE_UNVERIFIABLE",
+            f"{_redact_url(url)}: the tree endpoint did not return a listing",
+        )
+    listing: list[tuple[str, int, str]] = []
+    for item in document:
+        if not isinstance(item, dict) or item.get("type") != "file":
+            continue
+        path = str(item.get("path") or "").strip("/")
+        if not path:
+            continue
+        size = item.get("size")
+        lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
+        digest = str(lfs.get("oid") or "").lower()
+        if len(digest) == 64 and all(char in "0123456789abcdef" for char in digest):
+            listing.append((path, int(size or lfs.get("size") or 0), digest))
+            continue
+        file_url = hf_url(remote, revision, path)
+        payload = _urllib_fetcher(file_url, timeout)
+        if isinstance(payload, bytes):
+            if len(payload) < LFS_POINTER_LIMIT and payload.startswith(
+                LFS_POINTER_PREFIX
+            ):
+                raise RemoteReadError(
+                    "PIN.LFS_POINTER",
+                    f"{_redact_url(file_url)}: the repository serves a git-lfs"
+                    f" pointer for {path}, not the pinned bytes; run `git lfs pull`"
+                    " in the dataset checkout",
+                )
+            listing.append((path, len(payload), hashing.sha256_bytes(payload)))
+        else:
+            listing.append((path, int(size or 0), payload))
+    return listing
+
+
 def _remote_digest(result: Any) -> str:
     """Turn what a ``fetcher`` returned into a hex digest.
 
@@ -1281,40 +1729,41 @@ def _remote_digest(result: Any) -> str:
     )
 
 
-def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> str:
-    """GET ``url`` once with the standard library and stream it to a digest.
+def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> bytes | str:
+    """GET ``url`` once and hash it while streaming; no retry, no write.
 
     Imported inside the call so importing this module costs nothing and pulls in
-    no network stack. There is no credential handling and no retry: a failed read
-    is reported, and julian never writes to a remote.
+    no network stack. The body is hashed as it streams (a large file never lands
+    in memory); a body small enough to be a git-lfs pointer is returned as bytes
+    so the caller can name it. The token, when there is one, travels as a header
+    and only to the host that owns the repository — never in the URL, never on
+    an argument list, never in a message. A failed read raises
+    :class:`RemoteReadError`; julian has no code path that writes to a remote.
     """
-    import urllib.request
-
-    digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
-        block: bytes = response.read(hashing.CHUNK_SIZE)
-        while block:
-            digest.update(block)
-            block = response.read(hashing.CHUNK_SIZE)
-    return digest.hexdigest()
+    token = _hub_token() if _host_of(url) == HF_HOST else ""
+    with _http_open(url, token, timeout) as response:
+        return _digest_response(response)
 
 
 def _verify_remote(
-    name: str, recorded: str, url: str, fetcher: Any | None
+    study: Path,
+    local_root: Path,
+    name: str,
+    entry: Any,
+    remote: str,
+    revision: str,
+    recorded: str,
+    fetcher: Any | None,
+    lister: Any | None,
 ) -> list[Diagnostic]:
-    """Read the remote exactly once and compare its digest to the manifest."""
-    fetch = fetcher or _urllib_fetcher
-    try:
-        found = _remote_digest(fetch(url))
-    except Exception as exc:  # a failed read is a finding, never a traceback
-        return [
-            Diagnostic(
-                "PIN.REMOTE_UNREACHABLE",
-                "error",
-                subject=name,
-                hint=f"pin {name}: remote {url} could not be read: {exc}",
-            )
-        ]
+    """Read the remote once and compare it to the manifest (S18).
+
+    A single-file pin is one read through ``fetcher``; a collection is one
+    listing through ``lister``. ``remote`` and ``revision`` are what
+    :func:`_remote_for` derived: the remote is read at the recorded revision,
+    and a remote with no readable revision is ``PIN.REMOTE_UNVERIFIABLE`` —
+    never a read of whatever the default branch happens to hold.
+    """
     if not recorded:
         return [
             Diagnostic(
@@ -1324,16 +1773,101 @@ def _verify_remote(
                 hint=f"pin {name}: no sha256 recorded, so a remote cannot be checked",
             )
         ]
-    if found != recorded:
+    collection = bool(entry.get("collection"))
+    members = _members(local_root, entry)
+    identity = _hf_identity(remote)
+    listing: Any = []
+    try:
+        if identity is None:
+            if collection:
+                return [
+                    Diagnostic(
+                        "PIN.REMOTE_UNVERIFIABLE",
+                        "error",
+                        subject=name,
+                        hint=(
+                            f"pin {name}: a collection cannot be proved from one URL,"
+                            f" and remote {_redact_url(remote)} is not an hf:"
+                            " dataset identity whose members could be listed"
+                        ),
+                    )
+                ]
+            if not members:
+                return [_missing_remote_members(name)]
+            digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, remote)
+        else:
+            if not revision:
+                revision = _head_revision(study)
+            if not revision:
+                return [
+                    Diagnostic(
+                        "PIN.REMOTE_UNVERIFIABLE",
+                        "error",
+                        subject=name,
+                        hint=(
+                            f"pin {name}: remote {remote} records no revision to read;"
+                            " declare the dataset with a [[dataset]] revision, or run"
+                            " this inside a study checkout that has a commit (S16)"
+                        ),
+                    )
+                ]
+            if collection:
+                listing = (lister or _urllib_lister)(remote, revision)
+                digest, pointer = _listing_digest(listing), False
+            else:
+                if not members:
+                    return [_missing_remote_members(name)]
+                url = hf_url(remote, revision, members[0])
+                digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, url)
+    except RemoteReadError as exc:
+        return [
+            Diagnostic(exc.code, "error", subject=name, hint=f"pin {name}: {exc.hint}")
+        ]
+    except Exception as exc:  # a failed read is a finding, never a traceback
         return [
             Diagnostic(
-                "PIN.MISMATCH",
+                "PIN.REMOTE_UNVERIFIABLE",
                 "error",
                 subject=name,
-                hint=(f"pin {name}: remote {url} expected sha256 {recorded}, found {found}"),
+                hint=(
+                    f"pin {name}: remote {_redact_url(remote)} could not be read: {exc}"
+                ),
             )
         ]
+    if pointer:
+        return [_lfs_pointer(name, members[0] if members else remote)]
+    if digest != recorded:
+        if collection:
+            differing = _member_mismatches(local_root, members, listing)
+            if differing:
+                hint = (
+                    f"pin {name}: remote members at {_redact_url(remote)} differ from"
+                    " the record: " + ", ".join(differing[:3])
+                )
+                if len(differing) > 3:
+                    hint += f" (and {len(differing) - 3} more)"
+            else:
+                hint = (
+                    f"pin {name}: collection at {_redact_url(remote)} expected sha256"
+                    f" {recorded}, found {digest}"
+                )
+        else:
+            hint = (
+                f"pin {name}: remote member {members[0]} expected sha256 {recorded},"
+                f" found {digest}"
+            )
+        return [Diagnostic("PIN.MISMATCH", "error", subject=name, hint=hint)]
     return []
+
+
+def _missing_remote_members(name: str) -> Diagnostic:
+    """A pin with a remote but no member path has nothing to read (S18)."""
+    return Diagnostic(
+        "PIN.MISSING",
+        "error",
+        subject=name,
+        hint=f"pin {name!r} records no local path, so no remote member can be addressed",
+    )
 
 
 def verify(
@@ -1341,6 +1875,7 @@ def verify(
     name: str,
     fetcher: Any | None = None,
     *,
+    lister: Any | None = None,
     remote: bool | None = None,
     dataset_root: str | Path | None = None,
 ) -> list[Diagnostic]:
@@ -1358,19 +1893,31 @@ def verify(
     digests, an absent member is ``PIN.MISSING``, and an unfetched git-lfs
     pointer is ``PIN.LFS_POINTER`` with its remedy, never a false mismatch.
 
-    When the pin records a ``remote`` and remote verification is on, the remote is
-    read **once** through ``fetcher``: a callable taking the recorded URL and
-    returning the bytes, a readable stream, or the hex digest it computed while
-    streaming (the default, :func:`_urllib_fetcher`, streams with the stdlib).
-    Any failure — DNS, TLS, timeout, a 404, an unusable return value — is
-    ``PIN.REMOTE_UNREACHABLE``. It is a diagnostic, never an exception and never a
-    silent pass, and this module has no code path that writes to a remote.
+    When remote verification is on, the remote is read at the pin's recorded
+    revision (S18):
+
+    * a single-file pin with one read through ``fetcher`` — a callable taking
+      the URL and returning the bytes, a readable stream, or the hex digest it
+      computed while streaming;
+    * a collection pin through ``lister(remote, revision) -> [(relpath, size,
+      sha256)]``, whose lines are hashed by
+      :func:`julian.hashing.collection_digest_from_lines`, the same format the
+      local digest uses.
+
+    Both defaults (:func:`_urllib_fetcher`, :func:`_urllib_lister`) speak to
+    huggingface.co and nothing else. A failed read is a diagnostic, never an
+    exception: ``PIN.REMOTE_AUTH`` for a missing or refused token,
+    ``PIN.REMOTE_NOT_FOUND`` for a path absent at that revision,
+    ``PIN.REMOTE_UNVERIFIABLE`` for anything else, and ``PIN.LFS_POINTER`` for a
+    served pointer instead of a false mismatch.
 
     ``remote`` is tri-state: ``None`` (the default) verifies the remote only when
-    a ``fetcher`` was injected, ``True`` always checks a recorded remote (falling
-    back to the stdlib fetcher) and ``False`` verifies local bytes only. The CLI
-    passes ``False`` unless ``--remote`` is given, because a recorded remote such
-    as ``hf:owner/repo/data/tape/`` is not a URL the stdlib can GET.
+    a seam was injected, ``True`` always checks a recorded or derived remote
+    (falling back to the defaults) and ``False`` verifies local bytes only. **A
+    match writes** ``replicated = true`` and ``verified = true`` through the
+    atomic manifest dump; a mismatch, a failed read, or absent local bytes write
+    nothing, and a second match does not rewrite the file. This module still has
+    no code path that writes to a remote.
     """
     base = Path(root).resolve()
     doc, problems = _load(base)
@@ -1382,14 +1929,28 @@ def verify(
 
     local_root = base if dataset_root is None else Path(dataset_root).resolve()
     diagnostics = _verify_local(local_root, name, entry)
-    check_remote = (fetcher is not None) if remote is None else bool(remote)
-    recorded_remote = str(entry.get("remote") or "")
-    if check_remote and recorded_remote:
-        diagnostics.extend(
-            _verify_remote(
-                name, str(entry.get("sha256") or ""), recorded_remote, fetcher
+    injected = fetcher is not None or lister is not None
+    check_remote = injected if remote is None else bool(remote)
+    if check_remote:
+        remote_id, revision = _remote_for(entry, doc)
+        if remote_id:
+            diagnostics.extend(
+                _verify_remote(
+                    base,
+                    local_root,
+                    name,
+                    entry,
+                    remote_id,
+                    revision,
+                    str(entry.get("sha256") or ""),
+                    fetcher,
+                    lister,
+                )
             )
-        )
+            if not any(diagnostic.is_error for diagnostic in diagnostics):
+                # Both the local bytes and the remote copy agreed: the flags a
+                # match proves, written once (S18).
+                _record_remote_match(doc, _manifest_path(base), entry)
     return diagnostics
 
 

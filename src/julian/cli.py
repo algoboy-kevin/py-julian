@@ -591,7 +591,10 @@ def add(
     "check_remote",
     default=False,
     show_default=True,
-    help="Also re-hash the recorded remote: one read, never a write.",
+    help=(
+        "Also read the recorded remote at its revision; a match records"
+        " replicated and verified."
+    ),
 )
 @click.option(
     "--data-root",
@@ -600,7 +603,7 @@ def add(
     help="Explicit dataset root for this call; it never falls through to another root.",
 )
 def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
-    """Verify parents and local and remote bytes (the only network read)."""
+    """Verify parents and local and remote bytes; a remote match records the flags."""
     from julian import pins
     from julian.model import Diagnostic
 

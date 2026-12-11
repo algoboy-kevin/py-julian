@@ -439,7 +439,7 @@ def test_verify_reports_an_unreachable_remote_as_a_diagnostic(
 
     diagnostics = pins.verify(root, "remote_pin", broken)
 
-    assert _codes(diagnostics) == ["PIN.REMOTE_UNREACHABLE"]
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
     assert diagnostics[0].is_error
     assert diagnostics[0].subject == "remote_pin"
     assert "connection refused" in diagnostics[0].hint
@@ -464,7 +464,7 @@ def test_verify_is_local_only_without_a_fetcher_or_the_flag(
         raise OSError("no network in this test")
 
     assert _codes(pins.verify(root, "remote_pin", remote=True, fetcher=offline)) == [
-        "PIN.REMOTE_UNREACHABLE"
+        "PIN.REMOTE_UNVERIFIABLE"
     ]
 
 
@@ -474,7 +474,7 @@ def test_verify_does_not_pass_when_the_fetcher_returns_something_unusable(
     root = _copy(tmp_path)
     _pin_with_remote(root)
     diagnostics = pins.verify(root, "remote_pin", lambda url: 42)
-    assert _codes(diagnostics) == ["PIN.REMOTE_UNREACHABLE"]
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
     assert "int" in diagnostics[0].hint
 
 
@@ -848,5 +848,461 @@ def test_pins_module_keeps_the_network_and_the_toml_seam_lazy() -> None:
     assert "urllib" in inside
     assert "tomlkit" not in top
     assert "tomlkit" not in inside
-    # Nothing in the module opens a socket outside the one fetcher.
-    assert source.count("urlopen(") == 1
+    # Nothing in the module opens a socket outside the one HTTP entry point.
+    assert source.count("opener.open(") == 1
+
+
+# --- verify --remote: the lister seam and the write-back (S18) --------------
+
+
+@pytest.fixture()
+def no_network(monkeypatch: pytest.MonkeyPatch):
+    """Fail the test if anything opens a socket: only the injected seam may run."""
+
+    import socket
+
+    def boom(*args, **kwargs):
+        raise AssertionError(
+            "a socket was opened: a remote read must go through the injected seam"
+        )
+
+    monkeypatch.setattr(socket.socket, "connect", boom)
+    monkeypatch.setattr(socket.socket, "connect_ex", boom)
+    monkeypatch.setattr(socket, "create_connection", boom)
+
+
+def test_the_socket_guard_fails_anything_that_dials(no_network) -> None:
+    """The guard itself bites: a real connect attempt raises instead of passing."""
+    import socket
+
+    with pytest.raises(AssertionError, match="a socket was opened"):
+        socket.create_connection(("127.0.0.1", 9), timeout=0.01)
+
+
+def _dataset_repo(
+    tmp_path: pathlib.Path,
+    *,
+    collection: bool = True,
+    revision: str = "3f9c1ab",
+    repo: str = "hf:owner/data-repo",
+) -> tuple[pathlib.Path, str, list[str]]:
+    """A valid study whose one added pin lives on a declared dataset.
+
+    The conformance fixture supplies the valid top-level manifest (schema, id,
+    slug, thesis); the test adds one ``[[dataset]]`` and one ``[[data]]`` entry,
+    so this repo is a repo ``check`` would accept, not a hand-rolled document.
+    """
+    root = _copy(tmp_path)
+    payloads = {
+        "data/raw/a.csv": b"a,b\n1,2\n",
+        "data/raw/b.csv": b"3,4\n",
+    }
+    if not collection:
+        first = next(iter(payloads))
+        payloads = {first: payloads[first]}
+    for relpath, payload in payloads.items():
+        target = root / relpath
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+    members = sorted(payloads)
+    if collection:
+        digest, problems = hashing.collection_digest(root, members)
+    else:
+        digest, problems = hashing.sha256_file(root / members[0])
+    assert problems == [], problems
+
+    document, load_problems = manifest.load(root / "RESEARCH.toml")
+    assert load_problems == [] and document is not None
+    manifest.array_of_tables(document, "dataset").append(
+        {
+            "id": "raw",
+            "repo": repo,
+            "role": "captured",
+            "revision": revision,
+            "visibility": "private",
+        }
+    )
+    entry: dict = {
+        "name": "raw_pin",
+        "collection": collection,
+        "sha256": digest,
+        "bytes": sum(len(payload) for payload in payloads.values()),
+        "complete": True,
+        "gaps": [],
+        "fidelity": "test",
+        "formats": {},
+        "parents": [],
+        "producer": "",
+        "replicated": False,
+        "verified": False,
+        "remote": "",
+        "dataset": "raw",
+    }
+    if collection:
+        entry["paths"] = members
+    else:
+        entry["path"] = members[0]
+    manifest.array_of_tables(document, "data").append(entry)
+    manifest.dump(document, root / "RESEARCH.toml")
+    assert _shape_problems(root) == []
+    return root, digest, members
+
+
+def _member_listing(root: pathlib.Path, members: list[str]) -> list[tuple[str, int, str]]:
+    """The listing a correct remote serves for ``members`` at ``root``."""
+    listing: list[tuple[str, int, str]] = []
+    for member in members:
+        digest, problems = hashing.sha256_file(root / member)
+        assert problems == [], problems
+        listing.append((member, (root / member).stat().st_size, digest))
+    return listing
+
+
+def test_hf_remote_maps_to_the_datasets_resolve_url_at_the_commit() -> None:
+    """S18's one mapping: hf:owner/name/<path> -> datasets/<owner>/<name>/resolve/<rev>/<path>."""
+    assert pins.hf_url("hf:owner/data-repo/data/raw/", "3f9c1ab", "data/raw/a.csv") == (
+        "https://huggingface.co/datasets/owner/data-repo/resolve/3f9c1ab/data/raw/a.csv"
+    )
+    # A remote naming the repository root keeps the member path as recorded.
+    assert pins.hf_url("hf:owner/data-repo", "main", "data/raw/a.csv").endswith(
+        "/resolve/main/data/raw/a.csv"
+    )
+    # No revision, no URL: reading whatever the default branch holds is not the contract.
+    assert pins.hf_url("hf:owner/data-repo", "", "data/raw/a.csv") == ""
+    assert pins.hf_url("https://example.invalid/x", "3f9c1ab", "a.csv") == ""
+
+
+def test_remote_collection_is_proved_by_a_listing_and_writes_both_flags(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """R13.2: the digest comes from the listing, and a match writes the flags."""
+    root, digest, members = _dataset_repo(tmp_path)
+    calls: list[tuple[str, str]] = []
+    listing = _member_listing(root, members)
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return listing
+
+    on_disk, problems = hashing.collection_digest(root, members)
+    assert problems == []
+    assert on_disk == digest, "the record is the on-disk digest of the same files"
+    assert pins._listing_digest(listing) == on_disk, "one format, remote and local"
+
+    assert pins.verify(root, "raw_pin", lister=lister) == []
+    # The remote was read once, at the pin's dataset identity and recorded revision.
+    assert calls == [("hf:owner/data-repo/data/raw", "3f9c1ab")]
+
+    entry = _entries(root)["raw_pin"]
+    assert entry["sha256"] == on_disk
+    assert entry["replicated"] is True
+    assert entry["verified"] is True
+
+
+def test_remote_collection_mismatch_names_the_member_and_writes_nothing(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """R13.3: a differing member is named, and the manifest keeps its bytes."""
+    root, _, members = _dataset_repo(tmp_path)
+    before = _manifest_bytes(root)
+
+    def lister(remote: str, revision: str):
+        listing = _member_listing(root, members)
+        other = members[-1]
+        return [
+            (relpath, size, "0" * 64 if relpath == other else digest)
+            for relpath, size, digest in listing
+        ]
+
+    diagnostics = pins.verify(root, "raw_pin", lister=lister)
+
+    assert _codes(diagnostics) == ["PIN.MISMATCH"]
+    assert diagnostics[0].is_error
+    assert members[-1] in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is False
+    assert entry["verified"] is False
+
+
+def test_remote_verify_second_run_reads_once_and_writes_nothing_new(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """S18 idempotence: one read per run, and no rewrite after the first match."""
+    root, _, members = _dataset_repo(tmp_path)
+    calls: list[str] = []
+
+    def lister(remote: str, revision: str):
+        calls.append(remote)
+        return _member_listing(root, members)
+
+    assert pins.verify(root, "raw_pin", lister=lister) == []
+    after_first = _manifest_bytes(root)
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+    assert pins.verify(root, "raw_pin", lister=lister) == []
+    assert len(calls) == 2, "one read per run"
+    assert _manifest_bytes(root) == after_first
+
+
+def test_remote_single_file_is_one_read_at_the_dataset_revision(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """R13.1: a single-file pin is proved by one read and writes both flags."""
+    root, _, members = _dataset_repo(tmp_path, collection=False)
+    urls: list[str] = []
+
+    def fetcher(url: str) -> bytes:
+        urls.append(url)
+        return (root / members[0]).read_bytes()
+
+    assert pins.verify(root, "raw_pin", fetcher=fetcher) == []
+
+    assert urls == [
+        "https://huggingface.co/datasets/owner/data-repo/resolve/3f9c1ab/data/raw/a.csv"
+    ]
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is True
+    assert entry["verified"] is True
+
+
+def test_remote_self_pin_reads_at_the_study_head(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A pin with no dataset reads its recorded hf: remote at the study's HEAD."""
+    root = _copy(tmp_path)
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [] and document is not None
+    for entry in document["data"]:
+        if entry["name"] == "tape_raw":
+            entry["replicated"] = False
+            entry["verified"] = False
+    manifest.dump(document, root / "RESEARCH.toml")
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "abcdef1")
+    calls: list[tuple[str, str]] = []
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return _member_listing(root, list(TAPE_RAW_MEMBERS))
+
+    assert pins.verify(root, "tape_raw", lister=lister) == []
+    assert calls == [("hf:owner/res-001-tape-queue/data/tape_raw/", "abcdef1")]
+    assert _entries(root)["tape_raw"]["verified"] is True
+
+
+def test_remote_without_a_readable_revision_writes_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A recorded hf: remote with no revision is never read on a moving branch."""
+    root = _copy(tmp_path)
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "")
+    before = _manifest_bytes(root)
+    read: list[str] = []
+
+    def lister(remote: str, revision: str):
+        read.append(remote)
+        return []
+
+    diagnostics = pins.verify(root, "tape_raw", lister=lister, remote=True)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert read == [], "no read without a revision"
+    assert _manifest_bytes(root) == before
+
+
+def test_remote_served_pointer_is_named_not_a_mismatch(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """R13.4: a served git-lfs pointer reports its remedy, never a mismatch."""
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    pointer = (
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + b"a" * 64 + b"\nsize 1234\n"
+    )
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=lambda url: pointer)
+
+    assert _codes(diagnostics) == ["PIN.LFS_POINTER"]
+    assert "git lfs pull" in diagnostics[0].hint
+    assert _entries(root)["raw_pin"]["verified"] is False
+
+
+def test_401_403_and_404_are_distinct_messages_and_never_carry_the_token() -> None:
+    """R13.6: missing token, refused token and unknown path read differently."""
+    url = (
+        "https://huggingface.co/api/datasets/o/r/tree/main/data"
+        "?recursive=true&token=SECRET"
+    )
+    missing = pins._http_failure(401, url, token="")
+    refused = pins._http_failure(401, url, token="hf_secret")
+    forbidden = pins._http_failure(403, url, token="hf_secret")
+    absent = pins._http_failure(404, url, token="hf_secret")
+
+    assert missing.code == refused.code == forbidden.code == "PIN.REMOTE_AUTH"
+    assert absent.code == "PIN.REMOTE_NOT_FOUND"
+    assert len({missing.hint, refused.hint, forbidden.hint, absent.hint}) == 4
+    assert "none was found" in missing.hint
+    assert "refused" in refused.hint
+    assert "refused" in forbidden.hint
+    assert "no such path" in absent.hint
+    for failure in (missing, refused, forbidden, absent):
+        assert "hf_secret" not in failure.hint
+        assert "token=SECRET" not in failure.hint
+        assert "recursive=true" not in failure.hint, "a query string is never quoted"
+
+
+def test_a_failed_read_from_the_seam_keeps_its_code_and_writes_nothing(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """The seam's 401 stays PIN.REMOTE_AUTH end to end, and no flag is written."""
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+
+    def fetcher(url: str) -> bytes:
+        raise pins.RemoteReadError(
+            "PIN.REMOTE_AUTH", "the token was refused (HTTP 401)"
+        )
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=fetcher)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_AUTH"]
+    assert _entries(root)["raw_pin"]["verified"] is False
+
+
+def test_a_cross_host_redirect_drops_the_authorization_header() -> None:
+    """R13.5: a token never follows a redirect off the repository's host."""
+    import urllib.request
+
+    handler = pins._redirect_handler()
+    request = urllib.request.Request(
+        "https://huggingface.co/datasets/o/r/resolve/main/a.csv"
+    )
+    request.add_header("Authorization", "Bearer hf_secret")
+
+    same_host = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://huggingface.co/datasets/o/r/resolve/main/b.csv",
+    )
+    assert "Authorization" in same_host.headers
+
+    moved = handler.redirect_request(
+        request, None, 302, "Found", {}, "https://cdn.example/a.csv"
+    )
+    assert "Authorization" not in moved.headers
+    assert "Authorization" not in moved.unredirected_hdrs
+
+
+def test_cli_pin_verify_remote_writes_the_flags(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI path: `pin verify --remote` writes through the atomic dump."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    monkeypatch.setattr(pins, "_urllib_lister", lambda remote, revision: listing)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--remote", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is True
+    assert entry["verified"] is True
+
+
+def test_remote_match_does_not_write_when_local_bytes_are_absent(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """A remote match never papers over a pin whose local bytes are gone."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    (root / members[0]).unlink()
+    before = _manifest_bytes(root)
+
+    diagnostics = pins.verify(root, "raw_pin", lister=lambda remote, revision: listing)
+
+    assert "PIN.MISSING" in _codes(diagnostics)
+    assert _manifest_bytes(root) == before
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is False
+    assert entry["verified"] is False
+
+
+def test_remote_is_not_read_and_not_written_without_the_flag(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """`--no-remote` (remote=False) stays read-only even with a seam injected."""
+    root, _, members = _dataset_repo(tmp_path)
+    before = _manifest_bytes(root)
+    read: list[str] = []
+
+    def lister(remote: str, revision: str):
+        read.append(remote)
+        return _member_listing(root, members)
+
+    assert pins.verify(root, "raw_pin", lister=lister, remote=False) == []
+    assert read == [], "the local-only mode never dials"
+    assert _manifest_bytes(root) == before
+
+
+def _live_config() -> tuple[str, str, str]:
+    """The opt-in live test's target: a real dataset repo, revision and member."""
+    import os
+
+    return (
+        os.environ.get("JULIAN_LIVE_DATASET", ""),
+        os.environ.get("JULIAN_LIVE_REVISION", ""),
+        os.environ.get("JULIAN_LIVE_MEMBER", ""),
+    )
+
+
+_LIVE = _live_config()
+
+
+@pytest.mark.skipif(
+    not all(_LIVE),
+    reason=(
+        "set JULIAN_LIVE_DATASET=hf:owner/name, JULIAN_LIVE_REVISION and"
+        " JULIAN_LIVE_MEMBER to run the one live remote test"
+    ),
+)
+def test_live_remote_verification_against_a_real_dataset(
+    tmp_path: pathlib.Path,
+) -> None:
+    """S18 verification 2: one live read against a real (private) dataset repo."""
+    dataset, revision, member = _LIVE
+    root = tmp_path / "study"
+    (root / member).parent.mkdir(parents=True, exist_ok=True)
+
+    listing = pins._urllib_lister(dataset, revision)
+    sizes = {relpath: (size, digest) for relpath, size, digest in listing}
+    assert member in sizes, f"{member} is not in the repository's listing at {revision}"
+
+    url = pins.hf_url(dataset, revision, member)
+    with pins._http_open(url, pins._hub_token(), pins.REMOTE_TIMEOUT) as response:
+        payload = response.read()
+    assert hashing.sha256_bytes(payload) == sizes[member][1]
+
+    (root / member).write_bytes(payload)
+    document = manifest.create()
+    manifest.array_of_tables(document, "dataset").append(
+        {
+            "id": "live",
+            "repo": dataset,
+            "role": "captured",
+            "revision": revision,
+            "visibility": "private",
+        }
+    )
+    manifest.dump(document, root / "RESEARCH.toml")
+    assert pins.add(root, "live_pin", [member], dataset="live", data_root=root) == []
+
+    assert pins.verify(root, "live_pin", remote=True) == []
+    entry = _entries(root)["live_pin"]
+    assert entry["replicated"] is True
+    assert entry["verified"] is True

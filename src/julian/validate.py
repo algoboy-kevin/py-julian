@@ -491,8 +491,8 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     subject=name,
                     hint=(
                         f"pin {name!r} records remote {remote} but its remote fingerprint"
-                        " has not been verified; run `julian pin verify` before this pin"
-                        " can gate a promotion (PRD §6.4 rule 1)"
+                        f" has not been verified; run `julian pin verify {name} --remote`"
+                        " before this pin can gate a promotion (PRD §6.4 rule 1)"
                     ),
                 )
             )
