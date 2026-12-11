@@ -2,7 +2,7 @@
 id: S20
 title: "Dataset scaffold contract"
 summary: "What data init renders, where it refuses to write, and what it must never claim."
-state: draft
+state: implemented
 requirements: ["R15"]
 needs: ["S16"]
 paths: ["src/julian/templates.py", "src/julian/cli.py", "tests/"]

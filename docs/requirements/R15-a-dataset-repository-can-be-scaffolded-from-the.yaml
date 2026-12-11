@@ -9,42 +9,46 @@ rationale: >-
   mirror, and a scaffold that guesses a schema it does not own invents a second truth.
 priority: should
 phase: "0.2.0"
-state: draft
+state: done
 features: ["F20"]
 needs: []
 blocked: false
 criteria:
   - id: R15.1
     text: >-
-      Given a study with pins on one dataset, when the scaffold runs into an empty directory,
-      then every rendered file is byte-identical to its golden and one data directory exists
-      per pin.
-    state: not_run
-    evidence_level: none
+      Given a study with pins on one dataset and an empty target directory, every rendered file
+      is byte-identical to its golden and one data directory exists per pin.
+    state: passed
+    evidence: '"assert _files(out) == _files(GOLDEN)" -- tests/test_data_init.py:171'
+    evidence_level: unit
   - id: R15.2
     text: >-
-      Given any target file already exists, when the scaffold runs, then it refuses and writes
-      nothing.
-    state: not_run
-    evidence_level: none
+      Given a target file that already exists, nothing is written: the refusal is the whole run,
+      with no partial write.
+    state: passed
+    evidence: '"assert not (out / "data").exists()" -- tests/test_data_init.py:273'
+    evidence_level: unit
   - id: R15.3
     text: >-
-      Given a target directory inside the study tree, when the scaffold runs, then it exits 2
-      and writes nothing.
-    state: not_run
-    evidence_level: none
+      Given a target directory inside the study tree, nothing is written there or in the study
+      tree, and the exit status is 2.
+    state: passed
+    evidence: '"assert _snapshot(study) == before" -- tests/test_data_init.py:290'
+    evidence_level: unit
   - id: R15.4
     text: >-
       Given a pin whose members end in .parquet, when the scaffold renders its attributes file,
       then the LFS filter line for that suffix is present.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert ''*.parquet filter=lfs diff=lfs merge=lfs -text'' in filters" -- tests/test_data_init.py:352'
+    evidence_level: unit
   - id: R15.5
     text: >-
       Given a scaffold run, when the study repository is inspected, then no file in it changed
       and no network call was made.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert _snapshot(study) == before" -- tests/test_data_init.py:206'
+    evidence_level: unit
 body: |
   The scaffold is a pure function from the study manifest to a path-to-text mapping, tested
   byte for byte like the study renderer. It derives the layout from the pins, so this is not a
