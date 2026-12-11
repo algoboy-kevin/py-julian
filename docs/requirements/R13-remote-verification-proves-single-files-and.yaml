@@ -1,0 +1,59 @@
+id: R13
+title: "Remote verification proves single files and collections at a recorded revision"
+statement: >-
+  When a pin's remote copy is read at its recorded revision, the system shall compare a single
+  file's bytes or a collection's member digests and, on a match, record replicated and
+  verified without a hand edit.
+rationale: >-
+  A pin promoted on a flag a human must edit is not verified at all, and a collection whose
+  digest is the hash of its members cannot be verified by hashing one response.
+priority: must
+phase: "0.2.0"
+state: draft
+features: ["F18"]
+needs: []
+blocked: false
+criteria:
+  - id: R13.1
+    text: >-
+      Given a single-file pin with a recorded hf remote, when pin verify --remote succeeds,
+      then replicated and verified are written and a second run is idempotent.
+    state: not_run
+    evidence_level: none
+  - id: R13.2
+    text: >-
+      Given a collection pin whose remote names a directory, when pin verify --remote runs,
+      then the digest is computed from a remote member listing of path, size and digest rather
+      than from a single response body.
+    state: not_run
+    evidence_level: none
+  - id: R13.3
+    text: >-
+      Given a remote member whose digest differs, when verification runs, then PIN.MISMATCH
+      names the member and no flag is written.
+    state: not_run
+    evidence_level: none
+  - id: R13.4
+    text: >-
+      Given a member that is an unfetched LFS pointer, when it is hashed, then PIN.LFS_POINTER
+      is reported with its remedy instead of PIN.MISMATCH.
+    state: not_run
+    evidence_level: none
+  - id: R13.5
+    text: >-
+      Given a credential is required, when the remote is read, then the credential never
+      appears on a process argument list and is not sent to a host that does not own the
+      repository.
+    state: not_run
+    evidence_level: none
+  - id: R13.6
+    text: >-
+      Given a private dataset with a missing token, a refused token, or an unknown path, when
+      verification fails, then the three cases report distinct messages.
+    state: not_run
+    evidence_level: none
+body: |
+  The remote read stays an injected seam so the suite is offline: one fetcher for a single
+  file and one lister for a collection. The collection digest is a pure function of the
+  member lines that hashing already defines, so no second format exists. Write-back happens
+  only on a match, and only for the flags the read proves.

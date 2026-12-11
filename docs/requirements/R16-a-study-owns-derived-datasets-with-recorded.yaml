@@ -1,0 +1,45 @@
+id: R16
+title: "A study owns derived datasets with recorded provenance"
+statement: >-
+  When a study produces a dataset from its own pins, the system shall record it as a dataset
+  whose role is derived and whose provenance names those pins and the run that produced it, and
+  shall propagate invalidation to the pins and runs that consume it.
+rationale: >-
+  A synthetic or derived dataset is the study's own output, and an output whose inputs are not
+  recorded cannot be trusted or invalidated when an input turns out to be wrong.
+priority: should
+phase: "0.2.0"
+state: draft
+features: ["F21"]
+needs: []
+blocked: false
+criteria:
+  - id: R16.1
+    text: >-
+      Given a dataset whose role is derived, when it names no producer run or a run that is not
+      verified, then check refuses it and names the run.
+    state: not_run
+    evidence_level: none
+  - id: R16.2
+    text: >-
+      Given a derived dataset whose provenance names an unknown pin or forms a cycle, when the
+      manifest is checked, then a provenance finding names the offending edge.
+    state: not_run
+    evidence_level: none
+  - id: R16.3
+    text: >-
+      Given a refuted probe or an invalidated parent pin, when validation runs, then the derived
+      pin and the runs consuming it are invalidated transitively.
+    state: not_run
+    evidence_level: none
+  - id: R16.4
+    text: >-
+      Given a derived dataset with no local bytes, when check runs, then its absence is reported
+      as PIN.LOCAL_ABSENT and its provenance is still reported.
+    state: not_run
+    evidence_level: none
+body: |
+  The three roles cover what the owner named: captured (this study's own collection),
+  derived (synthetic or panel output the study owns), and reference (a third-party dataset it
+  only reads). Provenance rides the existing parent graph, so invalidation needs no second
+  mechanism.

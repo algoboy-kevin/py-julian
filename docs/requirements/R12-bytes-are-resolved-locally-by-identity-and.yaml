@@ -1,0 +1,52 @@
+id: R12
+title: "Bytes are resolved locally by identity, and absence is a warning"
+statement: >-
+  When a pin's dataset is not materialised on this machine, the system shall report
+  PIN.LOCAL_ABSENT as a warning under check, doctor and data status and as an error under run,
+  gate, release and retire, and shall resolve bytes through a determinate order that never
+  records an absolute path.
+rationale: >-
+  A study checked out on a machine without the bytes is not a broken study, and a check that
+  fails there is a gate nobody can clear without hand-editing a manifest.
+priority: must
+phase: "0.2.0"
+state: draft
+features: ["F17"]
+needs: []
+blocked: false
+criteria:
+  - id: R12.1
+    text: >-
+      Given no local copy of a declared dataset, when check runs, then it exits 0 and reports
+      PIN.LOCAL_ABSENT for every affected pin.
+    state: not_run
+    evidence_level: none
+  - id: R12.2
+    text: >-
+      Given the same workspace, when run, gate or release publish runs, then it exits 2 and
+      the refusal names the dataset and the exact julian data fetch command.
+    state: not_run
+    evidence_level: none
+  - id: R12.3
+    text: >-
+      Given a dataset present in both the data home and a sibling checkout, when a pin is
+      verified, then DS.MULTIPLE_ROOTS is reported and the root that won is named.
+    state: not_run
+    evidence_level: none
+  - id: R12.4
+    text: >-
+      Given any resolved dataset, when the manifest is written, then it contains no absolute
+      path and no machine-specific field.
+    state: not_run
+    evidence_level: none
+  - id: R12.5
+    text: >-
+      Given a dataset absent from every root, when check runs, then its report states how many
+      pins were not re-hashed because the bytes are absent.
+    state: not_run
+    evidence_level: none
+body: |
+  Resolution order: an explicit --data-root wins and fails hard; then the data home
+  ($JULIAN_DATA_HOME/datasets/<owner>/<name>/<commit>/); then a sibling checkout ../<name>/.
+  The resolved commit, not a branch label, is the cache key. Absence is graded by verb, so a
+  machine without bytes can still check a study, and no verb that needs bytes can pretend.

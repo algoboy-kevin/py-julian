@@ -1,0 +1,46 @@
+id: R11
+title: "Datasets are declared by identity and every pin belongs to one"
+statement: >-
+  When a study consumes bytes, the system shall record every dataset it reads from as an
+  object with an id, a repository identity, a role and a resolved revision, and every pin
+  shall resolve against exactly one such dataset.
+rationale: >-
+  A pin that cannot name where its bytes live cannot be re-derived on another machine, and a
+  study that reads two datasets has no way to tell them apart.
+priority: must
+phase: "0.2.0"
+state: draft
+features: ["F16"]
+needs: []
+blocked: false
+criteria:
+  - id: R11.1
+    text: >-
+      Given a manifest that declares no dataset, when a pin is added, then it is recorded
+      against the implicit self dataset whose root is the study repository, and the manifest
+      gains no required key.
+    state: not_run
+    evidence_level: none
+  - id: R11.2
+    text: >-
+      Given a pin whose dataset names an id that no [[dataset]] entry declares, when the
+      manifest is checked, then DS.UNKNOWN is reported and names both the pin and the id.
+    state: not_run
+    evidence_level: none
+  - id: R11.3
+    text: >-
+      Given two [[dataset]] entries with the same id, when the manifest is checked, then a
+      duplicate finding names the id instead of the file failing to parse.
+    state: not_run
+    evidence_level: none
+  - id: R11.4
+    text: >-
+      Given the conformance fixture RESEARCH.toml, which declares no dataset, when validate
+      and check run, then both are clean and no recorded pin digest changes.
+    state: not_run
+    evidence_level: none
+body: |
+  Every pin resolves against one dataset. The study repository is its own implicit dataset,
+  named self, whose root is the repository root, so a manifest written before this feature
+  keeps one meaning for a pin's path. A dataset declared with role captured or reference
+  names bytes that live elsewhere; role derived names bytes this study produced.

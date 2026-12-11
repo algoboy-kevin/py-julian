@@ -1,0 +1,66 @@
+id: R14
+title: "Materialisation is explicit, pull-only, and never touches the study record"
+statement: >-
+  When the operator runs data fetch, the system shall pull only the pinned members into a
+  data root, verify every digest, and leave the study repository's manifest and git state
+  unchanged.
+rationale: >-
+  The owner asked to be told when bytes are missing and to be asked before they are cloned;
+  a verb that both downloads and rewrites the record has no perimeter anyone can prove.
+priority: must
+phase: "0.2.0"
+state: draft
+features: ["F19"]
+needs: []
+blocked: false
+criteria:
+  - id: R14.1
+    text: >-
+      Given a declared dataset with no local copy, when data fetch runs with --dry-run, then it
+      makes no network call and prints the members, expected bytes and destination root.
+    state: not_run
+    evidence_level: none
+  - id: R14.2
+    text: >-
+      Given a non-interactive invocation with no standing consent, when data fetch runs without
+      --yes, then it exits 2 naming the flag and writes nothing.
+    state: not_run
+    evidence_level: none
+  - id: R14.3
+    text: >-
+      Given a completed fetch, when the sandbox is diffed, then every created or changed path
+      lies under the data home's datasets or consent directories and the study tree's files,
+      modes and modification times are unchanged.
+    state: not_run
+    evidence_level: none
+  - id: R14.4
+    text: >-
+      Given fetched bytes that fail their recorded digest, when the fetch completes, then
+      PIN.MISMATCH is reported, nothing lands in the dataset root, and the staging directory is
+      named.
+    state: not_run
+    evidence_level: none
+  - id: R14.5
+    text: >-
+      Given a dataset already present and matching, when data fetch runs again, then no network
+      call is made and it exits 0.
+    state: not_run
+    evidence_level: none
+  - id: R14.6
+    text: >-
+      Given a dataset that is absent, when any verb other than data runs, then that verb
+      reports its finding and performs no fetch and no clone.
+    state: not_run
+    evidence_level: none
+  - id: R14.7
+    text: >-
+      Given a fetch that ran, when the executed subprocesses are recorded, then the only
+      remote-touching binary is the downloader invoked with its download subcommand and no
+      upload or create command is executed.
+    state: not_run
+    evidence_level: none
+body: |
+  data fetch is the only verb that moves bytes, it moves them pull-only, and it writes inside
+  the data root only; pin verify owns the flags. Consent is one file per grant, per machine.
+  The manifest, the notes and the git state of the study are untouched by a fetch, which is
+  what makes the perimeter a set a test can assert.
