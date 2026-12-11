@@ -2,7 +2,7 @@
 id: F19
 title: "Explicit, pull-only materialisation"
 layer: "data"
-state: planned
+state: shipped
 needs: ["F17", "F18"]
 optional_needs: []
 specs: ["S19"]
