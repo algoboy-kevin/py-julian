@@ -69,10 +69,16 @@ code-heavy theses.
 
 ### 2.2 What is out of scope {#transport}
 
-**Transport is not julian's job.** No push, no pull, no LFS, no credentials, no remote creation. Verbs
-never move bytes. `init` writes locally and records the intended hosts; creating the remote and moving
-bytes stays with the tools that already do it. The gates still hold, because a pin is only *verified*
-once the bytes have arrived: julian checks what is there, it never puts it there.
+**Transport is not julian's job.** No push, no upload, no remote creation, no credentials management,
+no LFS client. `init` writes locally and records the intended hosts; creating the remote and *publishing*
+bytes stays with the tools that already do it.
+
+**One exception, ruled by the owner on 2026-12-11: `julian data fetch` pulls a pinned dataset into the
+data root and nowhere else.** It is pull-only, it never pushes, uploads or creates a remote, and it
+writes nothing inside the study repository — not a manifest key, not a note, not git state. Every other
+verb still moves no bytes, and no other verb fetches: `check`, `run`, `release` and `gate` report what
+is missing and stop. A pin is only *verified* once the bytes have arrived, and julian's job remains to
+check what is there.
 
 ### 2.3 A research repository is not a david workspace {#david-boundary}
 
@@ -446,9 +452,15 @@ release is edited after publication.
 | `attach` | metadata into the manifest | 0 / 2 | none |
 | `adopt --scan <root>` | bring an existing directory into the model without inventing content | 0 / 2 | none |
 | `alias` | record a repository rename so old citations resolve | 0 / 2 | none |
+| `data status` | what a dataset resolves to on this machine, per pin; offline | 0 | none |
+| `data fetch` | pull the pinned members into the data root, on consent, and verify them | 0 / 2 | the only byte-moving verb |
+| `data init` | write a dataset repository skeleton from the study's pins | 0 / 2 | none |
+| `data adopt` | record a machine-local checkout so a dataset resolves without a fetch | 0 / 2 | none |
 
 `gate` is read-only and always available: it prints the verdict for a transition without performing it.
 There is deliberately **no `push`, `pull` or `sync` verb**: transport is out of scope (§2.2).
+The single byte-moving verb is `data fetch`, which pulls into the data root and never publishes
+(§2.2, amended 2026-12-11).
 
 ## 10. Hosting and durability {#hosting}
 
@@ -481,7 +493,8 @@ duplicates and refuses to treat either as authoritative.
 | NF5 | an unimplemented verb exits 2 naming its card | parametrised test |
 | NF6 | writes nothing outside the repo except the seed and `--out` | review + `doctor` |
 | NF7 | every manifest and README a Release cites is digest-verified | release gate |
-| NF8 | no verb moves bytes | contract test over the surface |
+| NF8 | no verb alters the study repository's git state or writes to any remote; byte movement is
+confined to a pull into the data root | sandbox diff + subprocess ledger over the surface |
 
 ## 13. Acceptance criteria for v1.0 {#acceptance}
 
@@ -544,7 +557,7 @@ workspace, no `docs/` directory at all, no `.david/` and no `AGENTS.md` (§2.3).
 | 20 | Cross-Thesis capture reuse via Dependency on a verified remote pin | **adopted** |
 | 21 | Staged README with a section contract per Thesis stage | **adopted by the owner** (v3, §7) |
 | 22 | Two init modes: GitHub repository or HuggingFace repository | **adopted by the owner** (v3, §2.1) |
-| 23 | Push/pull and remote management out of scope | **adopted by the owner** (v3, §2.2); no `push`/`pull`/`sync` verb |
+| 23 | Push/pull and remote management out of scope | **adopted by the owner** (v3, §2.2); no `push`/`pull`/`sync` verb. **Amended 2026-12-11 (D1 = B):** `data fetch` is the one pull-only exception, into the data root only |
 | 24 | A research repository is never a david workspace | **adopted by the owner** (v3, §2.3): `init` refuses `.david/` or `docs/requirements/`, julian writes no `docs/` at all, `doctor` reports the violation |
 | 25 | Research prose lives under `notes/`, never `docs/` | **adopted by the owner** (v3, §2.3, §7): `docs/` is david's namespace; only `README.md` stays at the root, because GitHub renders it and HuggingFace requires the dataset card there |
 
