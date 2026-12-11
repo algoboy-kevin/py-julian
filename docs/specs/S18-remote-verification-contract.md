@@ -2,7 +2,7 @@
 id: S18
 title: "Remote verification contract"
 summary: "How a single file and a collection are proved at a recorded revision, and what a match may write."
-state: draft
+state: implemented
 requirements: ["R13"]
 needs: ["S16"]
 paths: ["src/julian/hashing.py", "src/julian/pins.py", "src/julian/cli.py", "tests/"]
