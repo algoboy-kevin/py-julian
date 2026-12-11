@@ -1000,5 +1000,378 @@ why = ""
     raise ScaffoldError(f"{kind!r} is not a file kind")
 
 
+# --- `julian data init`: the dataset repository scaffold (S20) --------------
+
+#: The header key every rendered ``MANIFEST.json`` carries: the study owns the
+#: record and a dataset repository only mirrors it. Rendered first, because the
+#: sentence exists to stop the file being read as a second declaration.
+DATASET_SOURCE_OF_TRUTH = (
+    "RESEARCH.toml in the study repository is the source of truth: this file is "
+    "a template rendered by `julian data init`, and a change belongs in the study"
+)
+
+#: Compression suffixes stack onto the extension before them: a member named
+#: ``bars.jsonl.gz`` has one member suffix (``.jsonl.gz``), not two formats.
+_COMPOUND_SUFFIXES = frozenset({".gz", ".bz2", ".xz", ".zst", ".zip"})
+
+#: What a pin name may be when it becomes one directory under ``data/``: a
+#: single visible component, so a pin named ``../elsewhere`` cannot escape the
+#: directory the operator named.
+DATASET_DIR_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+
+
+def _scaffold_text(value: Any) -> str:
+    """A manifest scalar as the stripped string a template writes."""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _scaffold_list(value: Any) -> list[str]:
+    """A manifest list as stripped strings; a bare scalar counts as one entry."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    try:
+        items = list(value)
+    except TypeError:
+        return [str(value).strip()]
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _scaffold_map(value: Any) -> dict[str, str]:
+    """A manifest table as ``{key: stripped string}``, in file order."""
+    if not hasattr(value, "items"):
+        return {}
+    return {str(key): str(item).strip() for key, item in value.items()}
+
+
+def dataset_entries(document: Any) -> dict[str, Any]:
+    """``{id: entry}`` for every ``[[dataset]]`` in manifest order (S16)."""
+    entries = document.get("dataset") if hasattr(document, "get") else None
+    index: dict[str, Any] = {}
+    for entry in entries or ():
+        if not hasattr(entry, "get"):
+            continue
+        ident = _scaffold_text(entry.get("id"))
+        if ident and ident not in index:
+            index[ident] = entry
+    return index
+
+
+def dataset_pin_entries(document: Any, dataset_id: str) -> list[Any]:
+    """The ``[[data]]`` entries that name ``dataset_id``, in manifest order."""
+    entries = document.get("data", []) if hasattr(document, "get") else []
+    found: list[Any] = []
+    for entry in entries or ():
+        if not hasattr(entry, "get"):
+            continue
+        if _scaffold_text(entry.get("dataset")) == dataset_id:
+            found.append(entry)
+    return found
+
+
+def pin_members(entry: Any) -> list[str]:
+    """The member paths a pin records, in order; a recorded directory is not walked.
+
+    A collection added by :mod:`julian.pins` records its members in ``paths``;
+    a manifest written by hand records one ``path``. The scaffold has no dataset
+    root to read — it is rendering a skeleton, not a checkout — so it names
+    exactly what the study recorded and expands nothing.
+    """
+    explicit = entry.get("paths") if hasattr(entry, "get") else None
+    if explicit:
+        return _scaffold_list(explicit)
+    recorded = _scaffold_text(entry.get("path") if hasattr(entry, "get") else "")
+    return [recorded] if recorded else []
+
+
+def member_suffix(member: str) -> str:
+    """The suffix LFS tracks for ``member``: ``.parquet``, ``.jsonl.gz``, ``.zst``."""
+    suffixes = Path(member).suffixes
+    if not suffixes:
+        return ""
+    last = suffixes[-1].lower()
+    if last in _COMPOUND_SUFFIXES and len(suffixes) >= 2:
+        return (suffixes[-2] + suffixes[-1]).lower()
+    return last
+
+
+def lfs_patterns(members: Iterable[str]) -> list[str]:
+    """One ``*<suffix>`` glob per member suffix actually present, sorted."""
+    patterns = {f"*{suffix}" for suffix in map(member_suffix, members) if suffix}
+    return sorted(patterns)
+
+
+def gitattributes_text(members: Iterable[str]) -> str:
+    """``.gitattributes``: the LFS filter line for each member suffix present.
+
+    The patterns derive from the dataset's own pinned members, never from a
+    list of formats julian would be guessing at. Nothing here runs git: this is
+    a file, and ``git lfs install`` is printed as a next step by the CLI.
+    """
+    header = (
+        "# LFS filters for the suffixes this dataset's pins record (S20).\n"
+        "# `git lfs install` once per machine; this file only declares the patterns.\n"
+    )
+    patterns = lfs_patterns(members)
+    if not patterns:
+        return header + "# No pinned member is recorded, so no pattern is derived yet.\n"
+    return header + "".join(
+        f"{pattern} filter=lfs diff=lfs merge=lfs -text\n" for pattern in patterns
+    )
+
+
+def data_directory(name: str) -> str:
+    """``data/<name>`` for a pin name, refusing a name that is not one segment."""
+    if not DATASET_DIR_NAME.match(name or ""):
+        raise ScaffoldError(
+            f"pin name {name!r} cannot name a directory under data/: a directory "
+            "name is letters, digits, '.', '_' and '-', and starts with a letter, "
+            "a digit or '_'"
+        )
+    return f"data/{name}"
+
+
+def _data_files(directory: str, members: Iterable[str]) -> list[str]:
+    """The ``data_files`` globs for one pin: one per member suffix present."""
+    patterns = lfs_patterns(members)
+    if patterns:
+        return [f"{directory}/{pattern}" for pattern in patterns]
+    return [f"{directory}/**"]
+
+
+def study_tags(document: Any) -> list[str]:
+    """Every string the study's ``[tags]`` table records (``attach``'s values)."""
+    table = document.get("tags") if hasattr(document, "get") else None
+    if not hasattr(table, "items"):
+        return []
+    values: list[str] = []
+    for _, recorded in table.items():
+        values.extend(_scaffold_list(recorded))
+    return values
+
+
+def dataset_card_text(
+    *,
+    title: str,
+    slug: str,
+    dataset_id: str,
+    repo: str,
+    revision: str,
+    pins: Iterable[Mapping[str, Any]],
+    tags: Iterable[str] | None = None,
+) -> str:
+    """``README.md``: the HuggingFace dataset card for the scaffold (S20).
+
+    ``configs[]`` is one config per pin — the layout the scaffold writes, never
+    a data contract julian would have to understand. ``size_categories`` and the
+    licence are the two facts a study does not record, so they are templates a
+    human fills in, with the accepted values named.
+    """
+    pins = list(pins)
+    front = (
+        "---\n"
+        f"pretty_name: {json.dumps(title, ensure_ascii=False)}\n"
+        "license: other\n"
+        'license_name: "TODO: the license this dataset ships under"\n'
+        "tags:\n"
+        + "".join(f"  - {_yaml_tag(tag)}\n" for tag in _card_tags(slug, tags))
+        + "size_categories:\n"
+        '  - "TODO: n<1K, 1K<n<10K, 10K<n<100K, 100K<n<1M, 1M<n<10M or n>10M"\n'
+        "configs:\n"
+    )
+    configs = ""
+    for pin in pins:
+        configs += f"  - config_name: {_yaml_tag(str(pin['name']))}\n    data_files:\n"
+        configs += "".join(
+            f"      - {json.dumps(pattern, ensure_ascii=False)}\n"
+            for pattern in pin["data_files"]
+        )
+
+    where = f"at revision `{revision}`" if revision else "whose revision the study does not record"
+    rows = "".join(
+        f"| {pin['name']} | {len(pin['members'])} | {pin['size']} | {pin['sha256'] or 'unrecorded'} |\n"
+        for pin in pins
+    )
+    body = f"""
+# {title} — dataset `{dataset_id}`
+
+This repository holds the bytes the study `{slug}` pins for dataset `{dataset_id}` (`{repo}`
+{where}). The study's `RESEARCH.toml` is the source of truth: this repository mirrors its pins
+and defines none of them.
+
+## Pins
+
+| pin | members | bytes | sha256 |
+|---|---|---|---|
+{rows}
+## Layout
+
+julian writes one directory under `data/` per pin, each with a `MANIFEST.json` template
+pre-filled from the study's record. `.gitattributes` in this repository already declares the LFS
+filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
+in.
+
+## Next steps
+
+1. `git lfs install` — install the LFS filters once on this machine. julian never runs git.
+2. Move the pinned members into their `data/<pin>/` directories and fill `COLUMNS.md`.
+3. Commit. The study records the revision it reads, so a change here is a new revision there.
+"""
+    return front + configs + body
+
+
+def columns_text(*, dataset_id: str, pins: Iterable[Mapping[str, Any]]) -> str:
+    """``COLUMNS.md``: the column dictionary template, one row per pin.
+
+    julian records pins, bytes and digests; it does not own column semantics,
+    so nothing here is read back by julian and every row is a TODO.
+    """
+    rows = "".join(
+        f"| {pin['name']} | TODO | TODO | TODO | TODO |\n" for pin in pins
+    )
+    return f"""# Column dictionary — dataset `{dataset_id}`
+
+One row per column the pins ship. julian records pins, bytes and digests; it does not own
+column semantics, so every entry below is a template. The study's `RESEARCH.toml` stays the
+source of truth for what the dataset is.
+
+| pin | column | dtype | unit | description |
+|---|---|---|---|---|
+{rows}"""
+
+
+def dataset_manifest_text(
+    *,
+    dataset_id: str,
+    repo: str,
+    revision: str,
+    role: str,
+    pin: str,
+    path: str,
+    collection: bool,
+    sha256: str,
+    size: int,
+    complete: bool,
+    gaps: Iterable[str],
+    fidelity: str,
+    formats: Mapping[str, str],
+    members: Iterable[str],
+) -> str:
+    """``data/<pin>/MANIFEST.json``: the study's record for one pin, as a template.
+
+    Every value is copied from the ``[[data]]`` entry — the digest is the pin's,
+    not a per-member guess — and the header key says which file is
+    authoritative. Indented JSON with a trailing newline, so a diff of a
+    regenerated file is readable.
+    """
+    payload = {
+        "source_of_truth": DATASET_SOURCE_OF_TRUTH,
+        "dataset": dataset_id,
+        "repo": repo,
+        "revision": revision,
+        "role": role,
+        "pin": pin,
+        "path": path,
+        "collection": collection,
+        "sha256": sha256,
+        "bytes": size,
+        "complete": complete,
+        "gaps": list(gaps),
+        "fidelity": fidelity,
+        "formats": dict(formats),
+        "members": list(members),
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def dataset_init_files(document: Any, dataset_id: str) -> dict[str, str]:
+    """Return ``{relative path: text}`` for a dataset repository scaffold (S20).
+
+    Pure: it reads the manifest it is handed and nothing else — no clock, no
+    filesystem, no machine fact — so the same study always renders the same
+    bytes. The layout derives from the pins: one ``data/<pin>/`` directory each,
+    ``configs[]`` one per pin, and the LFS patterns from the suffixes of the
+    members those pins record.
+
+    Raises :class:`ScaffoldError` for a dataset the manifest does not declare
+    and for a dataset with no pins: a scaffold with nothing to mirror would be
+    a second, empty record pretending to be one.
+    """
+    ident = (dataset_id or "").strip()
+    declared = dataset_entries(document)
+    if ident not in declared:
+        listed = ", ".join(declared) if declared else "none"
+        raise ScaffoldError(
+            f"no [[dataset]] entry with id {ident!r} in RESEARCH.toml; declared: {listed}"
+        )
+    entry = declared[ident]
+    pins = dataset_pin_entries(document, ident)
+    if not pins:
+        raise ScaffoldError(
+            f"dataset {ident!r} has no [[data]] pins: nothing to derive a layout from"
+        )
+
+    slug = _scaffold_text(document.get("slug"))
+    title = _scaffold_text(document.get("title")) or slug
+    repo = _scaffold_text(entry.get("repo"))
+    revision = _scaffold_text(entry.get("revision"))
+    role = _scaffold_text(entry.get("role"))
+
+    files: dict[str, str] = {}
+    rows: list[dict[str, Any]] = []
+    every_member: list[str] = []
+    for pin_entry in pins:
+        name = _scaffold_text(pin_entry.get("name"))
+        directory = data_directory(name)
+        members = pin_members(pin_entry)
+        every_member.extend(members)
+        try:
+            size = int(pin_entry.get("bytes") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        sha256 = _scaffold_text(pin_entry.get("sha256"))
+        files[f"{directory}/MANIFEST.json"] = dataset_manifest_text(
+            dataset_id=ident,
+            repo=repo,
+            revision=revision,
+            role=role,
+            pin=name,
+            path=_scaffold_text(pin_entry.get("path")),
+            collection=bool(pin_entry.get("collection")),
+            sha256=sha256,
+            size=size,
+            complete=bool(pin_entry.get("complete")),
+            gaps=_scaffold_list(pin_entry.get("gaps")),
+            fidelity=_scaffold_text(pin_entry.get("fidelity")),
+            formats=_scaffold_map(pin_entry.get("formats")),
+            members=members,
+        )
+        rows.append(
+            {
+                "name": name,
+                "members": members,
+                "size": size,
+                "sha256": sha256,
+                "data_files": _data_files(directory, members),
+            }
+        )
+
+    files["README.md"] = dataset_card_text(
+        title=title,
+        slug=slug,
+        dataset_id=ident,
+        repo=repo,
+        revision=revision,
+        pins=rows,
+        tags=study_tags(document),
+    )
+    files["COLUMNS.md"] = columns_text(dataset_id=ident, pins=rows)
+    files[".gitattributes"] = gitattributes_text(every_member)
+    return files
+
+
 def created_today() -> str:
     return datetime.now(timezone.utc).date().isoformat()

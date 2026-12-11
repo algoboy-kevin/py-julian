@@ -1,0 +1,5 @@
+# LFS filters for the suffixes this dataset's pins record (S20).
+# `git lfs install` once per machine; this file only declares the patterns.
+*.jsonl.gz filter=lfs diff=lfs merge=lfs -text
+*.parquet filter=lfs diff=lfs merge=lfs -text
+*.zst filter=lfs diff=lfs merge=lfs -text

@@ -6,8 +6,8 @@ implemented exits 2 and names the kanban card that implements it, so nothing
 here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
-``data`` group (``status``, ``fetch`` and ``adopt`` here; ``init`` arrives with
-S20) and the read-only ``gate`` — and adding another is a PRD change, not a
+``data`` group (``status``, ``fetch``, ``adopt`` and ``init``, S16-S20) and the
+read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
 have no verb at all.
@@ -657,16 +657,19 @@ def gaps(name: str) -> None:
 @main.group(invoke_without_command=True)
 @click.pass_context
 def data(ctx: click.Context) -> None:
-    """Report where each dataset resolves, adopt a checkout, or fetch one.
+    """Report where each dataset resolves, adopt, fetch, or scaffold a data repository.
 
     status and adopt are offline and read-only: adoption is resolution, not
     materialisation, so a machine that will never fetch can still check a study
     against an existing checkout (S17). fetch is the single exception in the
     product — the one verb that moves bytes, and only into the data root (S19,
-    PRD §2.2 as amended by D1 = B).
+    PRD §2.2 as amended by D1 = B). init writes the text of a dataset repository
+    into a directory the operator names and touches no remote at all (S20).
     """
     if ctx.invoked_subcommand is None:
-        click.echo("data: a subcommand is required: status, fetch, adopt", err=True)
+        click.echo(
+            "data: a subcommand is required: status, fetch, adopt, init", err=True
+        )
         raise SystemExit(2)
 
 
@@ -987,6 +990,105 @@ def data_fetch(dataset_ids, every: bool, dry_run: bool, yes: bool, into: str | N
     )
     if _print_diagnostics(diagnostics):
         raise SystemExit(2)
+
+
+@data.command(name="init")
+@click.option(
+    "--dataset",
+    "dataset_id",
+    required=True,
+    help="Declared dataset id to scaffold from this study's pins.",
+)
+@click.option(
+    "--dir",
+    "target",
+    required=True,
+    metavar="DIR",
+    help="Existing directory to render into; it must hold none of the target files.",
+)
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="Print the files that would be written; write nothing and run no git.",
+)
+def data_init(dataset_id: str, target: str, dry_run: bool) -> None:
+    """Render a dataset repository skeleton from the study's pins; text only (S20).
+
+    Writes the dataset card, `.gitattributes`, one `data/<pin>/` directory per
+    pin with a `MANIFEST.json` pre-filled from the study's record, and
+    `COLUMNS.md`. It refuses the whole run when any target file exists, when
+    `--dir` is inside the study tree, when the dataset is not declared, and when
+    `--dir` does not exist. It creates no remote, runs no git and makes no
+    network call: `git lfs install` is printed as a next step.
+    """
+    from pathlib import Path
+
+    from julian import manifest, templates
+
+    root = _claims_root("data init")
+
+    def refuse(hint: str) -> None:
+        """One ``data init`` refusal: stderr, exit 2, never a traceback."""
+        click.echo(f"data init: {hint}", err=True)
+        raise SystemExit(2)
+
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    if document is None:
+        for problem in problems:
+            click.echo(f"data init: {problem.code}: {problem.hint}", err=True)
+        raise SystemExit(2)
+
+    try:
+        files = templates.dataset_init_files(document, dataset_id)
+    except templates.ScaffoldError as exc:
+        refuse(str(exc))
+
+    destination = Path(target).expanduser()
+    if not destination.is_dir():
+        refuse(
+            f"--dir {destination} is not an existing directory; julian creates no "
+            "directory above the one given"
+        )
+    resolved = destination.resolve()
+    study = Path(root).resolve()
+    if resolved == study or study in resolved.parents:
+        refuse(
+            f"--dir {resolved} is inside the study tree {study}: a dataset "
+            "repository is a separate repository, and the study tree is untouched"
+        )
+
+    occupied = sorted(relative for relative in files if (resolved / relative).exists())
+    if occupied:
+        verb = "exists" if len(occupied) == 1 else "exist"
+        refuse(
+            f"refusing the whole run: {', '.join(occupied)} already {verb} in "
+            f"{resolved}; nothing was written"
+        )
+
+    if dry_run:
+        for relative in sorted(files):
+            click.echo(relative)
+        click.echo("dry-run: nothing written; next: git lfs install")
+        return
+
+    try:
+        for relative in sorted(files):
+            path = resolved / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8", newline="\n") as handle:
+                handle.write(files[relative])
+    except OSError as exc:
+        refuse(
+            f"writing {exc.filename or 'the scaffold'} failed: {exc}; files "
+            "written before the failure were kept"
+        )
+
+    click.echo(
+        f"data init: wrote {len(files)} files for dataset {dataset_id!r} into {resolved}"
+    )
+    click.echo("next: git lfs install")
 
 
 #: The run classes a manifest may declare (PRD §6.3). Mirrors ``julian.model``;

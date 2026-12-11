@@ -33,8 +33,8 @@ VERBS = (
     "attach",
     "alias",
     "version",
-    # PRD §9's dataset group. This card implements `status` and `adopt`; the
-    # remaining subcommands (`fetch`, `init`) land with their own cards.
+    # PRD §9's dataset group: status, fetch, adopt and init are implemented
+    # (S16-S20) and tested in their own files.
     "data",
 )
 
@@ -87,7 +87,7 @@ GROUP_SUBS = {
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
     "release": ("publish",),
-    "data": ("status", "fetch", "adopt"),
+    "data": ("status", "fetch", "adopt", "init"),
 }
 
 SYNC_EXPECTED = (

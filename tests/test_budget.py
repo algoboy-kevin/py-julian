@@ -110,14 +110,13 @@ PRD_DATA_VERBS = frozenset("status fetch init adopt".split())
 
 def test_data_subcommands_are_closed() -> None:
     # The group surface is closed too: `julian data <anything>` would slip past
-    # `test_surface_is_closed`, which only sees top-level commands. `init` is
-    # the one PRD data verb still unwired (S20); wiring it, or adding a
-    # subcommand the PRD does not name, is a PRD change and edits this test.
+    # `test_surface_is_closed`, which only sees top-level commands. Every PRD
+    # data verb is wired (S16-S20); adding a subcommand the PRD does not name is
+    # a PRD change and edits this test.
     commands = getattr(main.commands["data"], "commands", None)
     assert commands is not None, "`data` must be a group, not a plain command"
     wired = set(commands)
-    assert wired <= PRD_DATA_VERBS
-    assert PRD_DATA_VERBS - wired == {"init"}, (
-        f"the data group wires {sorted(wired)}; the only PRD data verb that is"
-        " still a stub is `init` (S20)"
+    assert wired == PRD_DATA_VERBS, (
+        f"the data group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_DATA_VERBS)}"
     )
