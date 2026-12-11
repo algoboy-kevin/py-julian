@@ -8,7 +8,7 @@ name: gates
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [development, main, "wave/**"]
+    branches: [development, main, "wave/**", "kj/**"]
   workflow_dispatch: {}
 
 permissions:
