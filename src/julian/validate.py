@@ -54,7 +54,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -70,9 +70,11 @@ __all__ = [
     "PIN_MISSING",
     "PIN_UNVERIFIABLE",
     "PIN_LFS_POINTER",
+    "PIN_LOCAL_ABSENT",
     "load_facts",
     "evaluate",
     "check",
+    "check_report",
     "doctor",
     "gate",
 ]
@@ -86,6 +88,7 @@ PIN_MISMATCH = "mismatch"
 PIN_MISSING = "missing"
 PIN_UNVERIFIABLE = "unverifiable"
 PIN_LFS_POINTER = "lfs_pointer"
+PIN_LOCAL_ABSENT = "local_absent"
 
 #: Run classes that carry evidence and must satisfy the run rules.
 EVIDENCE_CLASSES = ("confirmatory", "verification")
@@ -172,9 +175,14 @@ class Facts:
     ``probe_states`` overrides a manifest probe's state (a caller may have
     recorded a later answer). ``pin_checks`` and ``dependency_checks`` map a pin
     name / dependency subject to one of :data:`PIN_MATCH`, :data:`PIN_MISMATCH`,
-    :data:`PIN_MISSING`, :data:`PIN_UNVERIFIABLE` or :data:`PIN_LFS_POINTER`.
-    ``protocols`` maps a Claim id to the evaluation-protocol mapping whose
-    digest the Claim records.
+    :data:`PIN_MISSING`, :data:`PIN_UNVERIFIABLE`, :data:`PIN_LFS_POINTER` or
+    :data:`PIN_LOCAL_ABSENT`. ``pin_datasets`` maps a pin name to the dataset it
+    names (``self`` included), ``not_rehashed`` lists the pins whose dataset is
+    absent — so a green run over zero bytes is visible (S17) — and
+    ``absent_severity`` grades ``PIN.LOCAL_ABSENT`` for the verb in force:
+    ``warn`` under ``check``/``doctor``/``data status``, ``error`` where the
+    bytes are needed. ``protocols`` maps a Claim id to the evaluation-protocol
+    mapping whose digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
     exists now (the Release records the digest it froze). ``output_durability``
@@ -197,6 +205,9 @@ class Facts:
     output_durability: Mapping[str, bool] = field(default_factory=dict)
     files: Sequence[str] = ()
     now: _dt.datetime | None = None
+    pin_datasets: Mapping[str, str] = field(default_factory=dict)
+    not_rehashed: Sequence[str] = ()
+    absent_severity: str = "warn"
 
     def entries(self, kind: str) -> list[Mapping[str, Any]]:
         """The ``[[<kind>]]`` entries of the manifest, as plain mappings."""
@@ -448,6 +459,21 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     hint=(
                         f"pin {name!r}: a member is absent, so the fingerprint cannot be"
                         " re-derived; restore the bytes or record the pin as invalidated"
+                    ),
+                )
+            )
+        elif state == PIN_LOCAL_ABSENT:
+            dataset = facts.pin_datasets.get(name) or pins.SELF
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.LOCAL_ABSENT",
+                    facts.absent_severity,
+                    subject=name,
+                    hint=(
+                        f"pin {name!r} reads dataset {dataset!r}, which is not on this"
+                        f" machine, so it was not re-hashed; run `julian data fetch"
+                        f" {dataset}` or point julian at an existing checkout with"
+                        f" `julian data adopt {dataset} <path>` (S17)"
                     ),
                 )
             )
@@ -1644,18 +1670,40 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             probe_states[probe_id] = _text(entry.get("state"))
 
     pin_checks: dict[str, str] = {}
+    pin_datasets: dict[str, str] = {}
+    not_rehashed: list[str] = []
+    diagnostics.extend(pins.declaration_findings(plain))
+
+    # Resolve every declared dataset once: the root its bytes live at (S17),
+    # and that resolution's own findings. A pin with no ``dataset`` key is on
+    # the implicit ``self`` dataset and resolves to the repository root.
+    resolved: dict[str, Path | None] = {}
+    resolution_findings: dict[str, list[Diagnostic]] = {}
     for entry in _entries(plain, "data"):
         name = _text(entry.get("name"))
         if not name:
             continue
+        ident = pins.dataset_of(entry)
+        pin_datasets[name] = ident
         if not (entry.get("path") or entry.get("paths")):
             pin_checks[name] = PIN_UNVERIFIABLE
             continue
-        # A pin with no ``dataset`` key is a pin on the implicit ``self``
-        # dataset, whose root is the repository root (S16/S17). Card 2's
-        # resolver supplies a declared dataset's resolved root here; the seam
-        # is the ``dataset_root`` argument, and both sides hash the same way.
-        dataset_root = base
+        if ident not in resolved:
+            dataset_root, _, findings = pins.resolve(base, ident, doc=plain)
+            resolved[ident] = dataset_root
+            # DS.UNKNOWN is the declaration check's finding, reported above for
+            # the pin that names it; the resolver's copy is the same fact.
+            resolution_findings[ident] = [
+                finding for finding in findings if finding.code != "DS.UNKNOWN"
+            ]
+        dataset_root = resolved[ident]
+        if dataset_root is None:
+            # No local copy of the dataset (S17): grade by verb, and record
+            # that this pin was not re-hashed so a green run over zero bytes is
+            # visible.
+            pin_checks[name] = PIN_LOCAL_ABSENT
+            not_rehashed.append(name)
+            continue
         problems = pins.verify(base, name, remote=False, dataset_root=dataset_root)
         if any(problem.code == "PIN.LFS_POINTER" for problem in problems):
             pin_checks[name] = PIN_LFS_POINTER
@@ -1667,6 +1715,9 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             pin_checks[name] = PIN_UNVERIFIABLE
         else:
             pin_checks[name] = PIN_MATCH
+
+    for ident in resolved:
+        diagnostics.extend(resolution_findings[ident])
 
     dependency_checks: dict[str, str] = {}
     for entry in _entries(plain, "requires"):
@@ -1712,20 +1763,24 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         output_durability={},
         files=_list_files(base),
         now=None,
+        pin_datasets=pin_datasets,
+        not_rehashed=tuple(not_rehashed),
     )
     return facts, diagnostics
 
 
-def check(root: str | Path) -> list[Diagnostic]:
-    """Check a repository: manifest integrity, the eight rules and the README.
+def check_report(
+    root: str | Path,
+) -> tuple[list[Diagnostic], Facts | None]:
+    """``check`` plus the facts its report needs; read-only and offline.
 
-    Read-only and offline (PRD §9). The README contract is :mod:`julian.readme`;
-    the evidence rules are :func:`evaluate`. Exit-2-worthy diagnostics are the
-    errors; warnings never fail.
+    :func:`check` returns only the diagnostics; the CLI also reports how many
+    pins were not re-hashed because their dataset is absent (S17), which needs
+    the facts back.
     """
     facts, diagnostics = load_facts(root)
     if facts is None:
-        return _sorted(diagnostics)
+        return _sorted(diagnostics), None
     diagnostics = list(diagnostics)
     diagnostics.extend(evaluate(facts))
     thesis = _text(facts.manifest.get("thesis"))
@@ -1735,7 +1790,18 @@ def check(root: str | Path) -> list[Diagnostic]:
     diagnostics.extend(readme.stage_check(facts.readme, thesis, claims, verdicts, findings))
     diagnostics.extend(readme.results_citations(facts.readme, verdicts)[1])
     diagnostics.extend(readme.abstract_rewritten(facts.readme, thesis))
-    return _sorted(diagnostics)
+    return _sorted(diagnostics), facts
+
+
+def check(root: str | Path) -> list[Diagnostic]:
+    """Check a repository: manifest integrity, the eight rules and the README.
+
+    Read-only and offline (PRD §9). The README contract is :mod:`julian.readme`;
+    the evidence rules are :func:`evaluate`. Exit-2-worthy diagnostics are the
+    errors; warnings never fail.
+    """
+    diagnostics, _ = check_report(root)
+    return diagnostics
 
 
 def gate(facts: Facts, transition: str) -> list[Diagnostic]:
@@ -1746,16 +1812,18 @@ def gate(facts: Facts, transition: str) -> list[Diagnostic]:
     performing it: ``freeze`` is blocked by a Claim rule or a blocking Review,
     ``verify`` by a run, claim, probe or finding rule, and ``release``/``retire``
     by those plus pins, verdicts, release durability and a stale Handover. Only
-    errors block; warnings are advice (PRD §5.4, §9).
+    errors block; warnings are advice (PRD §5.4, §9). ``gate`` is in the
+    promotion path, so it grades an absent dataset as an error (S17).
     """
     if transition not in TRANSITIONS:
         raise ValueError(
             f"unknown transition {transition!r}; expected one of {', '.join(TRANSITIONS)}"
         )
     prefixes = _TRANSITION_CODES[transition]
+    graded = replace(facts, absent_severity="error")
     blocking = [
         diagnostic
-        for diagnostic in evaluate(facts)
+        for diagnostic in evaluate(graded)
         if diagnostic.is_error and diagnostic.code.startswith(prefixes)
     ]
     if transition in ("release", "retire"):

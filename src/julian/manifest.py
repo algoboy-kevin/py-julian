@@ -43,6 +43,7 @@ _AOT_TYPES = tuple(
 __all__ = [
     "load",
     "dump",
+    "create",
     "read_run_manifest",
     "table",
     "array_of_tables",
@@ -104,6 +105,7 @@ ENTRY_REQUIRED: dict[str, tuple[str, ...]] = {
         "readme_sha256",
         "state",
     ),
+    "dataset": ("id", "repo", "role", "revision", "visibility"),
 }
 
 #: The key that identifies one entry within its array, for duplicate checks.
@@ -113,6 +115,7 @@ ENTRY_ID_KEY = {
     "data": "name",
     "run": "id",
     "release": "id",
+    "dataset": "id",
 }
 
 
@@ -185,6 +188,16 @@ def dump(doc: Any, path: str | os.PathLike[str]) -> None:
         except OSError:
             pass
         raise
+
+
+def create() -> Any:
+    """Return a new empty ``tomlkit`` document for a machine-local file.
+
+    The seam exists so a caller can build a fresh file (the adoption map) without
+    importing ``tomlkit`` itself: :mod:`julian.manifest` stays the only module
+    that knows the document type.
+    """
+    return tomlkit.document()
 
 
 def read_run_manifest(
@@ -357,6 +370,12 @@ def _entry_shape_diagnostics(doc: Any) -> list[Diagnostic]:
                 if isinstance(value, str):
                     if kind == "data" and key == "fidelity":
                         continue
+                    # A declared dataset must record a revision key, but an
+                    # empty one is the truthful record of "not recorded yet"
+                    # for a captured dataset; S16 grades that as the warning
+                    # DS.REVISION_UNRECORDED, not a shape error.
+                    if kind == "dataset" and key == "revision":
+                        continue
                     if (
                         kind == "run"
                         and key == "claim"
@@ -399,9 +418,15 @@ def _entry_shape_diagnostics(doc: Any) -> list[Diagnostic]:
 
 
 def _duplicate_diagnostics(doc: Any) -> list[Diagnostic]:
-    """Duplicate ids (``data`` uses its ``name``) within each array."""
+    """Duplicate ids (``data`` uses its ``name``) within each array.
+
+    A declared dataset's duplicate is ``DS.DUP_ID`` (S16): it is the same
+    duplicate check over the same registry, reported under the dataset
+    contract's code rather than a parallel implementation.
+    """
     diagnostics: list[Diagnostic] = []
     for kind, id_key in ENTRY_ID_KEY.items():
+        code = "DS.DUP_ID" if kind == "dataset" else "MANIFEST.DUPLICATE"
         seen: dict[str, int] = {}
         entries = doc.get(kind, [])
         if not isinstance(entries, (list, tuple)):
@@ -415,7 +440,7 @@ def _duplicate_diagnostics(doc: Any) -> list[Diagnostic]:
             if value in seen:
                 diagnostics.append(
                     Diagnostic(
-                        "MANIFEST.DUPLICATE",
+                        code,
                         "error",
                         subject=f"{kind}[{index}]",
                         hint=f"{kind} id {value!r} repeats entry {seen[value]}",
@@ -431,9 +456,9 @@ def validate_shape(doc: Any) -> list[Diagnostic]:
 
     Rules: ``schema`` is 3; the mandatory top-level keys exist and are non-empty;
     ``thesis`` is one of :data:`THESIS_STATES`; every claim/probe/data/requires/
-    run/release entry is a table carrying its required keys; every present,
-    non-empty ``sha256``/``*_sha256`` value is 64 lowercase hex; ids are unique
-    within claim, probe, data, run and release.
+    run/release/dataset entry is a table carrying its required keys; every
+    present, non-empty ``sha256``/``*_sha256`` value is 64 lowercase hex; ids are
+    unique within claim, probe, data, run, release and dataset.
     """
     if not _is_table(doc):
         return [

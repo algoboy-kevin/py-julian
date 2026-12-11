@@ -17,6 +17,6 @@ criteria:
   - id: R10.2
     text: "Given an unimplemented verb, when it is invoked, then the exit code is 2 and the output names the card that implements it."
     state: passed
-    evidence: '"assert result.exit_code == 2, result.output" -- tests/test_cli.py:185'
+    evidence: '"assert result.exit_code == 2, result.output" -- tests/test_cli.py:189'
     evidence_level: unit
 body: ''
