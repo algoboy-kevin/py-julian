@@ -592,6 +592,100 @@ def test_fixture_collection_members_are_read_from_its_recorded_directory() -> No
     assert digest == entry["sha256"]
 
 
+# --- the per-pin dataset root and git-lfs pointers -------------------------
+
+#: The pointer a bare clone leaves behind in place of a git-lfs object's bytes.
+LFS_POINTER = (
+    b"version https://git-lfs.github.com/spec/v1\n"
+    b"oid sha256:" + b"0" * 64 + b"\n"
+    b"size 4096\n"
+)
+
+
+def test_members_skips_hidden_path_components(tmp_path: pathlib.Path) -> None:
+    """A fetch's ``.cache/`` metadata must never enter a digest."""
+    root = _copy(tmp_path)
+    cache = root / "data" / "tape_raw" / ".cache" / "huggingface"
+    cache.mkdir(parents=True)
+    (cache / "blob").write_bytes(b"metadata, not a member")
+    (root / "data" / "tape_raw" / ".hidden.csv").write_bytes(b"ignored too")
+
+    entry = _entries(root)["tape_raw"]
+    members = pins._members(root.resolve(), entry)
+
+    assert members == list(TAPE_RAW_MEMBERS)
+    digest, problems = hashing.collection_digest(root, members)
+    assert problems == []
+    assert digest == entry["sha256"]
+
+
+def test_verify_hashes_members_at_the_pin_dataset_root(tmp_path: pathlib.Path) -> None:
+    """The seam card 2 fills: bytes are hashed at ``dataset_root``, not the study."""
+    study = _copy(tmp_path)
+    dataset = tmp_path / "dataset"
+    for member in TAPE_RAW_MEMBERS:
+        target = dataset / member
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(FIXTURE / member, target)
+    shutil.rmtree(study / "data" / "tape_raw")
+
+    # The recorded members are gone from the study root...
+    assert "PIN.MISSING" in _codes(pins.verify(study, "tape_raw"))
+    # ...but the same pin verifies unchanged at its dataset root.
+    assert pins.verify(study, "tape_raw", dataset_root=dataset) == []
+
+
+def test_verify_reports_a_git_lfs_pointer_instead_of_a_mismatch(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    target = root / "data" / "tape_1s" / "bars-1m.csv"
+    target.write_bytes(b"minute,mid\n00:01,100.5\n")
+    assert pins.add(root, "bars_1m", ["data/tape_1s/bars-1m.csv"], fidelity="1 m bars") == []
+    assert _entries(root)["bars_1m"]["bytes"] != len(LFS_POINTER)
+
+    target.write_bytes(LFS_POINTER)  # a bare clone leaves the pointer behind
+    diagnostics = pins.verify(root, "bars_1m")
+
+    assert _codes(diagnostics) == ["PIN.LFS_POINTER"]
+    assert diagnostics[0].is_error
+    assert "git lfs pull" in diagnostics[0].hint
+    assert "julian data fetch" in diagnostics[0].hint
+
+
+def test_verify_reports_a_pointer_member_of_a_collection(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    (root / TAPE_RAW_MEMBERS[0]).write_bytes(LFS_POINTER)
+
+    assert _codes(pins.verify(root, "tape_raw")) == ["PIN.LFS_POINTER"]
+
+
+def test_verify_reports_a_short_real_file_as_a_mismatch(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    target = root / "data" / "tape_1s" / "bars-1m.csv"
+    target.write_bytes(b"a real pinned file\n")
+    assert pins.add(root, "bars_1m", ["data/tape_1s/bars-1m.csv"], fidelity="1 m bars") == []
+
+    target.write_bytes(b"x")  # short, but not a pointer
+    codes = _codes(pins.verify(root, "bars_1m"))
+
+    assert "PIN.MISMATCH" in codes
+    assert "PIN.LFS_POINTER" not in codes
+
+
+def test_a_file_that_starts_with_the_pointer_marker_but_matches_its_size_hashes(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A pointer is only a pointer when its size differs from the record."""
+    root = _copy(tmp_path)
+    target = root / "data" / "tape_1s" / "bars-1m.csv"
+    payload = LFS_POINTER + b"real bytes that follow the marker\n"
+    target.write_bytes(payload)
+    assert pins.add(root, "bars_1m", ["data/tape_1s/bars-1m.csv"], fidelity="1 m bars") == []
+
+    assert pins.verify(root, "bars_1m") == []
+
+
 # --- the CLI ---------------------------------------------------------------
 
 

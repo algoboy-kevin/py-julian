@@ -17,10 +17,18 @@ Digest contracts belong to :mod:`julian.hashing` and are unchanged. A single-fil
 pin is the SHA-256 of the file's bytes; a collection pin is
 :func:`julian.hashing.collection_digest` over its members' canonical manifest
 lines, sorted by relative path. Member paths are recorded POSIX-relative to the
-repository root — exactly the strings that function hashes — so a pin verifies
-from wherever the repository is checked out. ``bytes`` is the summed size of the
-members, and ``formats`` records the archive/working digest pair only when both
-were supplied (PRD §6.6: a conversion cannot silently change the data).
+pin's **dataset root** — the study repository for the implicit ``self`` dataset,
+a resolved dataset checkout otherwise — exactly the strings that function hashes,
+so a pin verifies from wherever the repository is checked out. ``bytes`` is the
+summed size of the members, and ``formats`` records the archive/working digest
+pair only when both were supplied (PRD §6.6: a conversion cannot silently change
+the data).
+
+A member that is an unfetched git-lfs pointer is reported as
+``PIN.LFS_POINTER`` before it is hashed: a ~130-byte file that begins with the
+pointer spec's ``version`` line is a placeholder for bytes that were never
+pulled, not a corrupt copy of the pinned data, and the remedy is ``git lfs
+pull`` or ``julian data fetch``.
 
 ``formats`` is written as a nested table rather than the fixture's inline table:
 only :mod:`julian.manifest` may import ``tomlkit``, and it exposes no inline-table
@@ -35,9 +43,10 @@ reached, and a loop terminates instead of recursing.
 
 Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
-``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNREACHABLE``, ``PIN.UNKNOWN``, ``PIN.GAP``,
-``PIN.INCOMPLETE``, ``PIN.UNVERIFIED`` and ``PIN.INVALIDATED``. Manifest problems
-keep ``MANIFEST.*`` and diagnostics from :mod:`julian.hashing` pass through.
+``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNREACHABLE``,
+``PIN.UNKNOWN``, ``PIN.GAP``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED`` and
+``PIN.INVALIDATED``. Manifest problems keep ``MANIFEST.*`` and diagnostics from
+:mod:`julian.hashing` pass through.
 """
 
 from __future__ import annotations
@@ -75,6 +84,15 @@ REMOTE_TIMEOUT = 30.0
 #: What ``fidelity`` records when the caller states none: an honest placeholder,
 #: because the schema requires a non-empty fidelity and silence would be a lie.
 FIDELITY_UNRECORDED = ""  # empty means "not recorded"; doctor reports it
+
+#: The first line of a git-lfs pointer file (LFS pointer spec v1). A small file
+#: that begins with it is a pointer to bytes that were never fetched, not a
+#: corrupt copy of the pinned data.
+LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+
+#: Upper bound on a pointer file's size. A real object is never this small, and
+#: a larger file is hashed normally even if it happens to start with the marker.
+LFS_POINTER_LIMIT = 1024
 
 
 # --- manifest access -------------------------------------------------------
@@ -161,11 +179,16 @@ def _relative(root: Path, given: str) -> tuple[str, Diagnostic | None]:
 def _members(root: Path, entry: Any) -> list[str]:
     """The member paths a recorded pin points at, relative to ``root``.
 
-    A collection added by this module records its members explicitly in
-    ``paths``. The conformance fixture instead records one directory in ``path``,
-    so a collection without ``paths`` is read as every non-hidden file under that
-    directory — the same member list :func:`julian.hashing.collection_digest` is
-    given by the hashing tests.
+    ``root`` is the pin's dataset root (the repository root for the implicit
+    ``self`` dataset). A collection added by this module records its members
+    explicitly in ``paths``. The conformance fixture instead records one
+    directory in ``path``, so a collection without ``paths`` is read as every
+    non-hidden file under that directory — the same member list
+    :func:`julian.hashing.collection_digest` is given by the hashing tests.
+
+    A hidden path component (``.cache``, ``.git``, ``.hidden``) is skipped at
+    any depth, not only a hidden file name, so a fetch's ``.cache/`` metadata
+    can never enter a digest.
     """
     explicit = entry.get("paths")
     if explicit:
@@ -178,11 +201,15 @@ def _members(root: Path, entry: Any) -> list[str]:
     base = root / recorded
     if not base.is_dir():
         return [recorded]
-    return sorted(
-        path.relative_to(root).as_posix()
-        for path in base.rglob("*")
-        if path.is_file() and not path.name.startswith(".")
-    )
+    found: list[str] = []
+    for path in base.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        found.append(relative.as_posix())
+    return sorted(found)
 
 
 def _digest(root: Path, members: list[str], collection: bool) -> tuple[str, list[Diagnostic]]:
@@ -193,7 +220,10 @@ def _digest(root: Path, members: list[str], collection: bool) -> tuple[str, list
 
 
 def _total_bytes(root: Path, members: list[str]) -> tuple[int, list[Diagnostic]]:
-    """Sum the member sizes; a member that cannot be stat'd is a diagnostic."""
+    """Sum the member sizes at ``root`` (the pin's dataset root).
+
+    A member that cannot be stat'd is a diagnostic.
+    """
     total = 0
     problems: list[Diagnostic] = []
     for member in members:
@@ -453,9 +483,52 @@ def _named(name: str, diagnostic: Diagnostic, member: str = "") -> Diagnostic:
     )
 
 
-def _verify_local(base: Path, name: str, entry: Any) -> list[Diagnostic]:
-    """Re-derive the pin's own digest and size and compare them to the manifest."""
-    members = _members(base, entry)
+def _pointer_members(
+    root: Path, members: list[str], recorded_bytes: int | None
+) -> list[str]:
+    """Members that are unfetched git-lfs pointers rather than pinned bytes.
+
+    A pointer is small (below :data:`LFS_POINTER_LIMIT`) and begins with
+    :data:`LFS_POINTER_PREFIX`. ``recorded_bytes`` is the size the manifest
+    records for the member when it records one (a single-file pin); a file
+    whose size already matches the record is never called a pointer, so a
+    genuinely small pinned file is hashed and reported normally. For a
+    collection member no per-member size is recorded, so ``None`` is passed.
+    """
+    found: list[str] = []
+    for member in members:
+        target = root / member
+        try:
+            size = target.stat().st_size
+        except OSError:
+            continue
+        if size >= LFS_POINTER_LIMIT or size == recorded_bytes:
+            continue
+        try:
+            head = target.read_bytes()
+        except OSError:
+            continue
+        if head.startswith(LFS_POINTER_PREFIX):
+            found.append(member)
+    return found
+
+
+def _lfs_pointer(name: str, member: str) -> Diagnostic:
+    """Report a member that is an unfetched pointer, never a digest mismatch."""
+    return Diagnostic(
+        "PIN.LFS_POINTER",
+        "error",
+        subject=name,
+        hint=(
+            f"pin {name}: member {member} is an unfetched git-lfs pointer, not the"
+            " pinned bytes; run `git lfs pull` or `julian data fetch`"
+        ),
+    )
+
+
+def _verify_local(root: Path, name: str, entry: Any) -> list[Diagnostic]:
+    """Re-derive the pin's own digest and size at ``root`` (its dataset root)."""
+    members = _members(root, entry)
     if not members:
         return [
             Diagnostic(
@@ -467,10 +540,22 @@ def _verify_local(base: Path, name: str, entry: Any) -> list[Diagnostic]:
         ]
 
     collection = bool(entry.get("collection"))
+    try:
+        recorded_bytes = int(entry.get("bytes"))
+    except (TypeError, ValueError):
+        recorded_bytes = None
+
+    # An unfetched pointer is not corrupt bytes: name it before hashing, when
+    # its size differs from what the record expects, so the diagnosis carries
+    # the remedy instead of a false PIN.MISMATCH.
+    pointers = _pointer_members(root, members, None if collection else recorded_bytes)
+    if pointers:
+        return [_lfs_pointer(name, member) for member in pointers]
+
     if collection:
-        digest, problems = hashing.collection_digest(base, members)
+        digest, problems = hashing.collection_digest(root, members)
     else:
-        digest, problems = hashing.sha256_file(base / members[0])
+        digest, problems = hashing.sha256_file(root / members[0])
     if problems:
         return [_named(name, problem) for problem in problems]
 
@@ -495,23 +580,18 @@ def _verify_local(base: Path, name: str, entry: Any) -> list[Diagnostic]:
             )
         )
 
-    total, problems = _total_bytes(base, members)
+    total, problems = _total_bytes(root, members)
     if problems:
         diagnostics.extend(_named(name, problem) for problem in problems)
-    else:
-        try:
-            recorded_bytes = int(entry.get("bytes"))
-        except (TypeError, ValueError):
-            recorded_bytes = None
-        if recorded_bytes is not None and recorded_bytes != total:
-            diagnostics.append(
-                Diagnostic(
-                    "PIN.MISMATCH",
-                    "error",
-                    subject=name,
-                    hint=f"pin {name}: recorded bytes {recorded_bytes}, found {total}",
-                )
+    elif recorded_bytes is not None and recorded_bytes != total:
+        diagnostics.append(
+            Diagnostic(
+                "PIN.MISMATCH",
+                "error",
+                subject=name,
+                hint=f"pin {name}: recorded bytes {recorded_bytes}, found {total}",
             )
+        )
     return diagnostics
 
 
@@ -603,13 +683,21 @@ def verify(
     fetcher: Any | None = None,
     *,
     remote: bool | None = None,
+    dataset_root: str | Path | None = None,
 ) -> list[Diagnostic]:
     """Re-derive a pin's digests and compare them to the manifest.
+
+    The manifest is always read at ``root``. The bytes are hashed at
+    ``dataset_root`` — the pin's dataset root. It defaults to ``root``, which is
+    exactly the implicit ``self`` dataset, so every pin that names no dataset
+    verifies against the study repository; a declared dataset's resolved root
+    is passed here instead.
 
     Local verification recomputes every digest it can: the file's bytes for a
     single-file pin, :func:`julian.hashing.collection_digest` for a collection,
     and the summed size — a mismatch is ``PIN.MISMATCH`` naming the pin and both
-    digests, an absent member is ``PIN.MISSING``.
+    digests, an absent member is ``PIN.MISSING``, and an unfetched git-lfs
+    pointer is ``PIN.LFS_POINTER`` with its remedy, never a false mismatch.
 
     When the pin records a ``remote`` and remote verification is on, the remote is
     read **once** through ``fetcher``: a callable taking the recorded URL and
@@ -633,7 +721,8 @@ def verify(
     if entry is None:
         return [_unknown(name)]
 
-    diagnostics = _verify_local(base, name, entry)
+    local_root = base if dataset_root is None else Path(dataset_root).resolve()
+    diagnostics = _verify_local(local_root, name, entry)
     check_remote = (fetcher is not None) if remote is None else bool(remote)
     recorded_remote = str(entry.get("remote") or "")
     if check_remote and recorded_remote:

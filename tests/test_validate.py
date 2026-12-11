@@ -484,3 +484,30 @@ def test_an_exploratory_run_without_its_manifest_is_only_a_warning(
 
     assert [d.subject for d in missing] == ["R_EXP_1"]
     assert missing[0].severity == "warn"
+
+
+# --- git-lfs pointers surface through load_facts and check -----------------
+
+
+def test_a_pointer_pin_is_never_silently_a_match(tmp_path: Path) -> None:
+    """An unfetched pointer is PIN.LFS_POINTER, not a clean re-hash."""
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURE, root)
+    member = root / "data" / "tape_1s" / "bars-1s.csv"
+    member.write_bytes(
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + b"0" * 64 + b"\n"
+        b"size 4096\n"
+    )
+
+    facts, problems = validate.load_facts(root)
+    assert problems == [] and facts is not None
+    assert facts.pin_checks["tape_1s"] == validate.PIN_LFS_POINTER
+
+    diagnostics = validate.check(root)
+    pointer = [d for d in diagnostics if d.code == "PIN.LFS_POINTER"]
+    assert [d.subject for d in pointer] == ["tape_1s"]
+    assert pointer[0].is_error
+    assert not any(
+        d.code == "PIN.MISMATCH" and d.subject == "tape_1s" for d in diagnostics
+    )

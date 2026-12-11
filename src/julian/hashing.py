@@ -58,6 +58,7 @@ __all__ = [
     "sha256_text",
     "sha256_file",
     "collection_line",
+    "collection_digest_from_lines",
     "collection_text",
     "collection_digest",
     "verify_file",
@@ -159,6 +160,21 @@ def collection_line(relpath: str, size: int, digest: str) -> str:
     docstring specifies.
     """
     return COLLECTION_SEPARATOR.join((relpath, str(size), digest))
+
+
+def collection_digest_from_lines(lines: Iterable[str]) -> str:
+    """Return a collection digest from an already-built member listing.
+
+    ``lines`` are exactly the strings :func:`collection_line` produces, so a
+    digest can be taken over a member listing (a remote tree, a recorded
+    index) without reading the files from disk. Identical lines collapse and
+    the rest are sorted by relative path before hashing — the same canonical
+    text :func:`collection_text` builds — so an empty listing hashes the
+    empty string (:data:`EMPTY_SHA256`). This is the one format; do not build
+    a second serialiser beside it.
+    """
+    text = "".join(line + "\n" for line in sorted(set(lines)))
+    return sha256_text(text)
 
 
 def collection_text(

@@ -69,6 +69,7 @@ __all__ = [
     "PIN_MISMATCH",
     "PIN_MISSING",
     "PIN_UNVERIFIABLE",
+    "PIN_LFS_POINTER",
     "load_facts",
     "evaluate",
     "check",
@@ -84,6 +85,7 @@ PIN_MATCH = "match"
 PIN_MISMATCH = "mismatch"
 PIN_MISSING = "missing"
 PIN_UNVERIFIABLE = "unverifiable"
+PIN_LFS_POINTER = "lfs_pointer"
 
 #: Run classes that carry evidence and must satisfy the run rules.
 EVIDENCE_CLASSES = ("confirmatory", "verification")
@@ -170,8 +172,9 @@ class Facts:
     ``probe_states`` overrides a manifest probe's state (a caller may have
     recorded a later answer). ``pin_checks`` and ``dependency_checks`` map a pin
     name / dependency subject to one of :data:`PIN_MATCH`, :data:`PIN_MISMATCH`,
-    :data:`PIN_MISSING` or :data:`PIN_UNVERIFIABLE`. ``protocols`` maps a Claim id
-    to the evaluation-protocol mapping whose digest the Claim records.
+    :data:`PIN_MISSING`, :data:`PIN_UNVERIFIABLE` or :data:`PIN_LFS_POINTER`.
+    ``protocols`` maps a Claim id to the evaluation-protocol mapping whose
+    digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
     exists now (the Release records the digest it froze). ``output_durability``
@@ -410,7 +413,20 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
         if not name:
             continue
         state = facts.pin_checks.get(name)
-        if state == PIN_MISMATCH:
+        if state == PIN_LFS_POINTER:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.LFS_POINTER",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r}: a member is an unfetched git-lfs pointer, so"
+                        " the pinned bytes are not present; run `git lfs pull` or"
+                        " `julian data fetch`"
+                    ),
+                )
+            )
+        elif state == PIN_MISMATCH:
             diagnostics.append(
                 Diagnostic(
                     "PIN.MISMATCH",
@@ -437,7 +453,11 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
             )
         remote = _text(entry.get("remote"))
         verified = _flag(entry.get("verified"))
-        if remote and not verified and state != PIN_MISMATCH:
+        if (
+            remote
+            and not verified
+            and state not in (PIN_MISMATCH, PIN_LFS_POINTER)
+        ):
             diagnostics.append(
                 Diagnostic(
                     "PIN.REMOTE_UNVERIFIABLE",
@@ -857,7 +877,7 @@ def _tier_name(rank: int) -> str:
 def _pin_verified(entry: Mapping[str, Any], facts: Facts) -> bool:
     """True when a pin's remote copy is verified and its bytes still match."""
     name = _text(entry.get("name"))
-    if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING):
+    if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING, PIN_LFS_POINTER):
         return False
     return _flag(entry.get("verified")) and bool(_text(entry.get("remote")))
 
@@ -1601,7 +1621,8 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
     """Load a repository into :class:`Facts`; the module's only I/O.
 
     The manifest is parsed with :mod:`julian.manifest` and shape-checked; run
-    manifests are indexed by :mod:`julian.runs`; pins are re-hashed locally and
+    manifests are indexed by :mod:`julian.runs`; pins are re-hashed locally at
+    their dataset root (the repository root for every implicit ``self`` pin) and
     dependencies compared to their recorded snapshots; the protocol bodies are
     read from ``notes/``. A missing manifest returns ``(None, diagnostics)``.
     Nothing here decides a rule: :func:`evaluate` does.
@@ -1630,8 +1651,15 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         if not (entry.get("path") or entry.get("paths")):
             pin_checks[name] = PIN_UNVERIFIABLE
             continue
-        problems = pins.verify(base, name, remote=False)
-        if any(problem.code == "PIN.MISMATCH" for problem in problems):
+        # A pin with no ``dataset`` key is a pin on the implicit ``self``
+        # dataset, whose root is the repository root (S16/S17). Card 2's
+        # resolver supplies a declared dataset's resolved root here; the seam
+        # is the ``dataset_root`` argument, and both sides hash the same way.
+        dataset_root = base
+        problems = pins.verify(base, name, remote=False, dataset_root=dataset_root)
+        if any(problem.code == "PIN.LFS_POINTER" for problem in problems):
+            pin_checks[name] = PIN_LFS_POINTER
+        elif any(problem.code == "PIN.MISMATCH" for problem in problems):
             pin_checks[name] = PIN_MISMATCH
         elif any(problem.code in ("PIN.MISSING", "PIN.UNREADABLE") for problem in problems):
             pin_checks[name] = PIN_MISSING
