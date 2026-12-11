@@ -1,7 +1,7 @@
 ---
 pretty_name: "Queue imbalance at the touch and the next one-second mid move"
 license: other
-license_name: "TODO: the license this dataset ships under"
+license_name: "other"
 tags:
   - research
   - julian
@@ -9,8 +9,6 @@ tags:
   - crypto-perp
   - hyperliquid
   - market-microstructure
-size_categories:
-  - "TODO: n<1K, 1K<n<10K, 10K<n<100K, 100K<n<1M, 1M<n<10M or n>10M"
 configs:
   - config_name: raw_5d
     data_files:
@@ -20,6 +18,7 @@ configs:
       - "data/marks_1m/*.jsonl.gz"
       - "data/marks_1m/*.parquet"
       - "data/marks_1m/*.zst"
+---
 
 # Queue imbalance at the touch and the next one-second mid move — dataset `raw`
 
@@ -40,6 +39,14 @@ julian writes one directory under `data/` per pin, each with a `MANIFEST.json` t
 pre-filled from the study's record. `.gitattributes` in this repository already declares the LFS
 filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
 in.
+
+The card deliberately carries no `size_categories`: julian does not know the dataset's size class,
+and the Hub accepts only its own values. Add one yourself once it is known — `n<1K`, `1K<n<10K`,
+`10K<n<100K`, `100K<n<1M`, `1M<n<10M` or `n>10M`.
+
+The licence is declared as `license: other` / `license_name: other` because a study does not record
+one; the Hub requires a lowercase slug there, so replace `other` with your licence's slug
+(`mit`, `apache-2.0`, …) before publishing.
 
 ## Next steps
 

@@ -406,3 +406,45 @@ def test_the_scaffold_opens_no_socket(
     result = _invoke(runner, monkeypatch, study, out)
     assert result.exit_code == 0, _stderr(result)
     assert (out / "README.md").is_file()
+
+
+# --- the dataset card's metadata block --------------------------------------
+
+
+def test_the_rendered_card_closes_its_metadata_block(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """The Hub reads a card only when the front matter is closed (live: cardData null).
+
+    Goldens cannot catch this: they are rendered by the same function, so a
+    missing delimiter is byte-identical in both. The invariant is asserted here
+    instead — exactly two ``---`` lines, a non-empty block between them, and a
+    blank line before the prose.
+    """
+    study, out = _sandbox(tmp_path)
+    result = _invoke(runner, monkeypatch, study, out)
+    assert result.exit_code == 0, _stderr(result)
+
+    lines = (out / "README.md").read_text(encoding="utf-8").splitlines()
+    delimiters = [index for index, line in enumerate(lines) if line.strip() == "---"]
+    assert len(delimiters) == 2, (
+        f"a dataset card needs exactly two '---' lines so the Hub parses its"
+        f" metadata; found {len(delimiters)}"
+    )
+    front = lines[delimiters[0] + 1 : delimiters[1]]
+    assert front, "the metadata block is empty"
+    assert any(line.startswith("pretty_name:") for line in front)
+    assert any(line.startswith("configs:") for line in front)
+    assert not any("size_categories" in line for line in front), (
+        "no size_categories is emitted: the Hub's enum has no unknown value and a"
+        " bogus one invalidates the whole block"
+    )
+    licence = next(line for line in front if line.startswith("license_name:"))
+    slug = licence.split(":", 1)[1].strip().strip('"')
+    assert slug and all(char in "abcdefghijklmnopqrstuvwxyz0123456789-." for char in slug), (
+        "the Hub rejects a license_name that is not a lowercase slug (a live"
+        " upload refused the placeholder sentence)"
+    )
+    assert lines[delimiters[1] + 1].strip() == "", (
+        "the closing delimiter must be followed by a blank line before the prose"
+    )

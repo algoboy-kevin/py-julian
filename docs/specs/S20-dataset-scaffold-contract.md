@@ -48,3 +48,6 @@ run.
 2. Second run into the same directory refuses and leaves it byte-identical.
 3. `--dir` inside the study: exit 2, study tree unchanged.
 4. Socket guard: no network.
+5. The dataset card's metadata block is closed by a second `---`, `license_name` is a lowercase
+   slug and no `size_categories` is emitted — a live `hf upload` parses `cardData` (S20 rule: the
+   card is the Hub's, and a block the Hub cannot read is no card at all).

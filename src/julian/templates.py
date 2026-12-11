@@ -1166,21 +1166,23 @@ def dataset_card_text(
     """``README.md``: the HuggingFace dataset card for the scaffold (S20).
 
     ``configs[]`` is one config per pin — the layout the scaffold writes, never
-    a data contract julian would have to understand. ``size_categories`` and the
-    licence are the two facts a study does not record, so they are templates a
-    human fills in, with the accepted values named.
+    a data contract julian would have to understand. The licence is the one fact
+    a study does not record, so it is a template a human fills in. The metadata
+    block is closed with a second ``---``: without it the Hub reads no card at
+    all (``cardData: null``), which is what a live upload showed. No
+    ``size_categories`` is emitted on purpose — the Hub's enum has no "unknown"
+    value, and a bogus one invalidates the whole block; the operator is told the
+    accepted values in the prose instead.
     """
     pins = list(pins)
     front = (
         "---\n"
         f"pretty_name: {json.dumps(title, ensure_ascii=False)}\n"
         "license: other\n"
-        'license_name: "TODO: the license this dataset ships under"\n'
+        'license_name: "other"\n'
         "tags:\n"
         + "".join(f"  - {_yaml_tag(tag)}\n" for tag in _card_tags(slug, tags))
-        + "size_categories:\n"
-        '  - "TODO: n<1K, 1K<n<10K, 10K<n<100K, 100K<n<1M, 1M<n<10M or n>10M"\n'
-        "configs:\n"
+        + "configs:\n"
     )
     configs = ""
     for pin in pins:
@@ -1214,13 +1216,21 @@ pre-filled from the study's record. `.gitattributes` in this repository already 
 filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
 in.
 
+The card deliberately carries no `size_categories`: julian does not know the dataset's size class,
+and the Hub accepts only its own values. Add one yourself once it is known — `n<1K`, `1K<n<10K`,
+`10K<n<100K`, `100K<n<1M`, `1M<n<10M` or `n>10M`.
+
+The licence is declared as `license: other` / `license_name: other` because a study does not record
+one; the Hub requires a lowercase slug there, so replace `other` with your licence's slug
+(`mit`, `apache-2.0`, …) before publishing.
+
 ## Next steps
 
 1. `git lfs install` — install the LFS filters once on this machine. julian never runs git.
 2. Move the pinned members into their `data/<pin>/` directories and fill `COLUMNS.md`.
 3. Commit. The study records the revision it reads, so a change here is a new revision there.
 """
-    return front + configs + body
+    return front + configs + "---\n" + body
 
 
 def columns_text(*, dataset_id: str, pins: Iterable[Mapping[str, Any]]) -> str:
