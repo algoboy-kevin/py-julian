@@ -304,6 +304,33 @@ verified = true
     assert codes(MINIMAL + "\n" + pin + pin) == ["MANIFEST.DUPLICATE"]
 
 
+def test_a_derived_dataset_may_carry_its_provenance_keys():
+    """S21's two keys are optional members of the entry, not a shape change."""
+    dataset = """\
+[[dataset]]
+id = "panel"
+repo = "hf:owner/res-012-panel"
+role = "derived"
+revision = "r1"
+visibility = "public"
+derived_from = ["cap2"]
+producer = "R1"
+"""
+    assert codes(MINIMAL + "\n" + dataset) == []
+
+
+def test_a_captured_dataset_needs_no_provenance_keys():
+    dataset = """\
+[[dataset]]
+id = "raw"
+repo = "hf:owner/res-012-raw"
+role = "captured"
+revision = "3f9c1ab"
+visibility = "public"
+"""
+    assert codes(MINIMAL + "\n" + dataset) == []
+
+
 # --- (e) the eleven typed views round-trip ---------------------------------
 
 
