@@ -1,0 +1,10 @@
+id: S4
+title: "Pins, lineage and verification contract"
+summary: "What a pin records, how it is verified, and how invalidation walks."
+state: implemented
+requirements: ["R3"]
+needs: ["S1", "S3"]
+paths: ["src/julian/pins.py"]
+blocked: false
+body: |
+  File or collection, digest, byte count, gaps, fidelity, format digests, parents, producer, replicated and verified flags. Parents acyclic and present; invalidation transitive; a remote read goes through an injected fetcher and writes nothing.

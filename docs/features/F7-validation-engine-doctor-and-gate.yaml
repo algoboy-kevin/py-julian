@@ -1,0 +1,13 @@
+id: F7
+title: "Validation engine: the eight fail-closed rules, doctor and gate"
+layer: "engine"
+state: shipped
+needs: ["F4", "F5", "F6"]
+optional_needs: []
+specs: ["S7"]
+requirements: ["R10"]
+paths: ["src/julian/validate.py", "tests/test_validate.py"]
+blocked: false
+body: |
+  `evaluate(facts)` is pure and deterministic, errors first, naming objects rather than paths. It covers the eight PRD 6.4 rules and their cascades, including a run the index lists whose manifest is gone. `doctor` adds unmanaged files, template drift, a docs/ boundary violation and single-copy pins; `gate` answers a transition without performing it.
+  Built by card t_56fd0ce7.

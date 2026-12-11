@@ -1,0 +1,25 @@
+# runs/R_EXP_1/manifest.toml — immutable run manifest, written once
+id = "R_EXP_1"
+class = "exploratory"
+claim = "C1@rev2"
+code_rev = "8c1f0aa"
+tree = "clean"
+recorded = "2026-11-06T09:30Z"
+executor = "res-v3 runner, python 3.12.4"
+pins = ["tape_raw"]
+tier = "proxy"
+ablations = []
+outputs = "outputs/summary.md"
+outputs_sha256 = "cd7b6b592ae5a6bf4b2d24795775007698c25f4b0ed87406da9facb7a3dced88"
+slice_sha256 = "f0caa1d2e615a2178a6d1048b00ff240e2d5ca3025a2994ff13b43f3f56d454e"
+state = "recorded"
+verifies = ""
+
+[slice]
+window = "2026-10-01T00:00Z/2026-10-31T23:59Z"
+universe = ["BTC-PERP", "ETH-PERP"]
+seed = 11
+exclusions = ["crossed quotes"]
+
+[slice.filters]
+min_quotes_per_session = 500

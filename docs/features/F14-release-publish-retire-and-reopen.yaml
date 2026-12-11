@@ -1,0 +1,13 @@
+id: F14
+title: "Releases: publication, retirement and reopen"
+layer: "release"
+state: in_progress
+needs: ["F7", "F10"]
+optional_needs: []
+specs: ["S14"]
+requirements: ["R6", "R7", "R8"]
+paths: ["src/julian/release.py", "tests/test_release_retire.py"]
+blocked: false
+body: |
+  `release publish` gates on verified pins, durable outputs, adjudicated claims, manifest digests, the README stage, blocking Reviews and handover freshness — then writes an immutable artifact and never republishes an id with different evidence. `retire` requires a published Release and replicated pins; `reopen` appends rather than rewriting.
+  Built by card t_ba46b0e7.

@@ -1,0 +1,9 @@
+ts,venue,side,px,sz
+2026-11-01T00:00:00.100Z,hyperliquid,bid,41250.5,1.25
+2026-11-01T00:00:00.100Z,hyperliquid,ask,41251.0,0.80
+2026-11-01T00:00:00.200Z,hyperliquid,bid,41250.5,2.10
+2026-11-01T00:00:00.200Z,hyperliquid,ask,41251.0,1.40
+2026-11-01T00:00:00.300Z,hyperliquid,bid,41251.0,0.60
+2026-11-01T00:00:00.300Z,hyperliquid,ask,41251.5,1.10
+2026-11-01T00:00:00.400Z,hyperliquid,bid,41251.0,1.75
+2026-11-01T00:00:00.400Z,hyperliquid,ask,41251.5,0.95

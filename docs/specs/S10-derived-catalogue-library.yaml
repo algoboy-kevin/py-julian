@@ -1,0 +1,10 @@
+id: S10
+title: "Catalogue contract"
+summary: "The derived index and the adoption rules."
+state: verified
+requirements: ["R9"]
+needs: ["S7"]
+paths: ["src/julian/catalog.py"]
+blocked: false
+body: |
+  Rows sorted by id then slug, no timestamps and no absolute paths, byte-identical after a delete-and-rebuild. A duplicate id is reported and neither repository wins. Adoption reads and never invents.

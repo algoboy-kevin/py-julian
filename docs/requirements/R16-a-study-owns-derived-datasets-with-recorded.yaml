@@ -1,0 +1,55 @@
+id: R16
+title: "A study owns derived datasets with recorded provenance"
+statement: >-
+  When a study produces a dataset from its own pins, the system shall record it as a dataset
+  whose role is derived and whose provenance names those pins and the run that produced it, and
+  shall propagate invalidation to the pins and runs that consume it.
+rationale: >-
+  A synthetic or derived dataset is the study's own output, and an output whose inputs are not
+  recorded cannot be trusted or invalidated when an input turns out to be wrong.
+priority: should
+phase: "0.2.0"
+state: in_progress
+features: ["F21"]
+needs: []
+blocked: false
+criteria:
+  - id: R16.1
+    text: >-
+      Given a dataset whose role is derived, when it names no producer run or a run that is not
+      verified, then check refuses it and names the run.
+    state: passed
+    evidence: '"def test_a_derived_dataset_with_no_producer_is_refused() -> None:" -- tests/test_validate.py:385'
+    evidence_level: unit
+  - id: R16.2
+    text: >-
+      Given a derived dataset whose provenance names an unknown pin or forms a cycle, when the
+      manifest is checked, then a provenance finding names the offending edge.
+    state: passed
+    evidence: '"def test_an_unknown_derived_from_names_the_edge() -> None:" -- tests/test_validate.py:423'
+    evidence_level: unit
+  - id: R16.3
+    text: >-
+      Given an invalidated parent pin, validation invalidates the derived pin and every consuming
+      run transitively.
+    state: passed
+    evidence: '"def test_invalidating_a_parent_pin_reports_the_derived_pin_and_the_consuming_run() -> None:" -- tests/test_validate.py:494'
+    evidence_level: unit
+  - id: R16.4
+    text: >-
+      Given a derived dataset with no local bytes, when the manifest is checked, then its absence
+      is reported as PIN.LOCAL_ABSENT and its provenance is still reported.
+    state: passed
+    evidence: '"def test_an_absent_derived_dataset_still_reports_its_provenance(" -- tests/test_validate.py:572'
+    evidence_level: unit
+  - id: R16.5
+    text: >-
+      Given a refuted probe on a parent pin, when validation runs, then a run that consumed the
+      derived pin is blocked by the same finding.
+    state: not_run
+    evidence_level: none
+body: |
+  The three roles cover what the owner named: captured (this study's own collection),
+  derived (synthetic or panel output the study owns), and reference (a third-party dataset it
+  only reads). Provenance rides the existing parent graph, so invalidation needs no second
+  mechanism.

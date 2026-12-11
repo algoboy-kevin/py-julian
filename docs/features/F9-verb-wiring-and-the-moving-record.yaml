@@ -1,0 +1,13 @@
+id: F9
+title: "Wiring the verbs onto the engines, and the record that cannot move"
+layer: "interface"
+state: in_progress
+needs: ["F8"]
+optional_needs: []
+specs: ["S9"]
+requirements: ["R10"]
+paths: ["src/julian/cli.py", "tests/test_cli.py", "tests/test_check_doctor.py"]
+blocked: false
+body: |
+  `init`, `new`, `freeze`, `probe`, `pin`, `run record|verify`, `check`, `doctor` and `gate` are wired. A run manifest is never rewritten: `run verify` records the link in the index and promotes the source run. Still in progress because catalog/adopt/alias/attach remain stubs awaiting their own features.
+  Built by card t_1c12cb0a.

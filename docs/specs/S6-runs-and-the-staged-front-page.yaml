@@ -1,0 +1,10 @@
+id: S6
+title: "Run index and staged README contract"
+summary: "Which runs are evidence, and what the front page may claim at each stage."
+state: implemented
+requirements: ["R4", "R5"]
+needs: ["S1", "S5"]
+paths: ["src/julian/runs.py"]
+blocked: false
+body: |
+  A confirmatory or verification run needs a clean tree and a frozen claim; a verification run names exactly one confirmatory source. Four README stages with required headings in order; Results bullets cite a Verdict; the abstract is rewritten when the thesis concludes.

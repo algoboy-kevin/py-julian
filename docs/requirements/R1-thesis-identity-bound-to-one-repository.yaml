@@ -4,19 +4,19 @@ statement: "A Thesis has a permanent identity (RES-XXX, slug, title) minted once
 rationale: "Without a permanent identity a study cannot be cited, adopted or retired, and a second repository can silently claim the same question."
 priority: must
 phase: mvp
-state: draft
-features: []
+state: done
+features: ["F2"]
 needs: []
 blocked: false
 criteria:
-- id: R1.1
-  text: "Given an empty directory, when a Thesis is initialised, then it receives the next free RES id and that id never changes for the life of the repository."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
-- id: R1.2
-  text: "Given two repositories, when both are catalogued, then each Thesis has a distinct id and none either can reuse."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
+  - id: R1.1
+    text: "Given an empty directory, when a Thesis is initialised, then it receives the next free RES id and that id never changes for the life of the repository."
+    state: passed
+    evidence: '"assert doc["id"] == "RES-001"" -- tests/test_init_new.py:140'
+    evidence_level: unit
+  - id: R1.2
+    text: "Given two repositories, when both are catalogued, then each Thesis has a distinct id and none either can reuse."
+    state: passed
+    evidence: '"clashes = [d for d in catalogue.diagnostics if d.code == "CATALOG.ID_CLASH"]" -- tests/test_catalog.py:170'
+    evidence_level: unit
 body: ''

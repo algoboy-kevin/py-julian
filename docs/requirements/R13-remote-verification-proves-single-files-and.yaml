@@ -1,0 +1,65 @@
+id: R13
+title: "Remote verification proves single files and collections at a recorded revision"
+statement: >-
+  When a pin's remote copy is read at its recorded revision, the system shall compare a single
+  file's bytes or a collection's member digests and, on a match, record replicated and
+  verified without a hand edit.
+rationale: >-
+  A pin promoted on a flag a human must edit is not verified at all, and a collection whose
+  digest is the hash of its members cannot be verified by hashing one response.
+priority: must
+phase: "0.2.0"
+state: done
+features: ["F18"]
+needs: []
+blocked: false
+criteria:
+  - id: R13.1
+    text: >-
+      Given a single-file pin with a recorded hf remote, when pin verify --remote succeeds,
+      then replicated and verified are written and a second run is idempotent.
+    state: passed
+    evidence: '""""R13.1: a single-file pin is proved by one read and writes both flags."""" -- tests/test_pins.py:1051'
+    evidence_level: unit
+  - id: R13.2
+    text: >-
+      Given a collection pin whose remote names a directory, when its remote copy is read at
+      the recorded revision, then the digest is computed from a remote member listing of path, size and digest rather
+      than from a single response body.
+    state: passed
+    evidence: '""""R13.2: the digest comes from the listing, and a match writes the flags."""" -- tests/test_pins.py:978'
+    evidence_level: unit
+  - id: R13.3
+    text: >-
+      Given a remote member whose digest differs, when its remote copy is read at the recorded
+      revision, then PIN.MISMATCH names the member and no flag is written.
+    state: passed
+    evidence: '""""R13.3: a differing member is named, and the manifest keeps its bytes."""" -- tests/test_pins.py:1005'
+    evidence_level: unit
+  - id: R13.4
+    text: >-
+      Given a member that is an unfetched LFS pointer, when it is hashed, then PIN.LFS_POINTER
+      is reported with its remedy instead of PIN.MISMATCH.
+    state: passed
+    evidence: '""""R13.4: a served git-lfs pointer reports its remedy, never a mismatch."""" -- tests/test_pins.py:1116'
+    evidence_level: unit
+  - id: R13.5
+    text: >-
+      Given a credential is required, when the remote is read, then the credential never
+      appears on a process argument list and is not sent to a host that does not own the
+      repository.
+    state: passed
+    evidence: '"handler = pins._redirect_handler()" -- tests/test_pins.py:1175'
+    evidence_level: unit
+  - id: R13.6
+    text: >-
+      Given a private dataset with a missing token, a refused token, or an unknown path, when
+      verification fails, then the three cases report distinct messages.
+    state: passed
+    evidence: '"missing = pins._http_failure(401, url, token="")" -- tests/test_pins.py:1136'
+    evidence_level: unit
+body: |
+  The remote read stays an injected seam so the suite is offline: one fetcher for a single
+  file and one lister for a collection. The collection digest is a pure function of the
+  member lines that hashing already defines, so no second format exists. Write-back happens
+  only on a match, and only for the flags the read proves.

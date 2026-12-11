@@ -1,0 +1,6 @@
+Probe P1 — bbo sampling interval
+pin: tape_raw
+records: 2,410,882 bbo messages
+median inter-arrival: 0.104 s
+p95 inter-arrival: 0.118 s
+conclusion: the channel is 0.1 s sampled, not the venue's 1 s sweep.

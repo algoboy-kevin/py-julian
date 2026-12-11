@@ -1,0 +1,10 @@
+id: S15
+title: "Pilot contract"
+summary: "What the first real study has to prove, and what would count as a design failure."
+state: draft
+requirements: []
+needs: ["S14"]
+paths: ["README.md"]
+blocked: false
+body: |
+  Not yet written: the pilot names the study, the questions it must answer about the object model, and the points at which the tool gets in the way rather than helping.

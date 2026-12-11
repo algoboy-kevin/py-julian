@@ -1,0 +1,10 @@
+id: S7
+title: "Validation engine contract"
+summary: "The eight fail-closed rules, the cascades, doctor and gate, all pure."
+state: verified
+requirements: ["R10"]
+needs: ["S4", "S5", "S6"]
+paths: ["src/julian/validate.py"]
+blocked: false
+body: |
+  evaluate(facts) is pure and deterministic, errors first, and names an object rather than a path. doctor adds repository-level facts; gate answers a transition read-only. No rule may read the filesystem, git or the network.

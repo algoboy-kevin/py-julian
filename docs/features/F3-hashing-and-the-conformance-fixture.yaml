@@ -1,0 +1,13 @@
+id: F3
+title: "Hashing, the protocol lock and the conformance fixture"
+layer: "data"
+state: in_progress
+needs: ["F1"]
+optional_needs: []
+specs: ["S3"]
+requirements: ["R3"]
+paths: ["src/julian/hashing.py", "tests/test_hashing.py", "tests/fixtures/conformance_repo"]
+blocked: false
+body: |
+  Streaming file and collection digests, canonical protocol and slice locks, the four-field claim fingerprint, and a checked-in concluded repository whose every digest the tests recompute from the bytes. In progress only because R3's release-time criterion has no release behind it yet; the hashing itself is delivered and pinned.
+  Built by card t_3ac2797c.

@@ -1,0 +1,10 @@
+id: S9
+title: "Verb wiring contract"
+summary: "What each wired verb does to the repository, and what it may never rewrite."
+state: implemented
+requirements: ["R10"]
+needs: ["S8"]
+paths: ["src/julian/cli.py"]
+blocked: false
+body: |
+  Exit codes are the contract: 0, 1 for a usage error, 2 for any error diagnostic. A verb never rewrites an immutable record and never moves bytes; every state change is recorded in the index, not in the artifact it describes.

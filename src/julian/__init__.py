@@ -5,10 +5,10 @@ them. It knows about ``RESEARCH.toml``, run manifests, hashes and remotes; it
 knows nothing about the research inside a repository.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 #: schema version written by this tool and the only one it reads.
-SCHEMA = 1
+SCHEMA = 3
 
 #: the template a scaffolded repository is stamped with.
-TEMPLATE_VERSION = "res-v1"
+TEMPLATE_VERSION = "res-v3"

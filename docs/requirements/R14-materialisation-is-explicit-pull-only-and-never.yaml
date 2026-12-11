@@ -1,0 +1,74 @@
+id: R14
+title: "Materialisation is explicit, pull-only, and never touches the study record"
+statement: >-
+  When the operator runs data fetch, the system shall pull only the pinned members into a
+  data root, verify every digest, and leave the study repository's manifest and git state
+  unchanged.
+rationale: >-
+  The owner asked to be told when bytes are missing and to be asked before they are cloned;
+  a verb that both downloads and rewrites the record has no perimeter anyone can prove.
+priority: must
+phase: "0.2.0"
+state: done
+features: ["F19"]
+needs: []
+blocked: false
+criteria:
+  - id: R14.1
+    text: >-
+      Given a declared dataset with no local copy, when data fetch is given --dry-run, then no
+      network call is made and the members, expected bytes and destination root are printed.
+    state: passed
+    evidence: '"for needle in ("members:", "bytes:", "free disk:", "destination:", "dry run"):" -- tests/test_data_fetch.py:339'
+    evidence_level: unit
+  - id: R14.2
+    text: >-
+      Given a non-interactive invocation with no standing consent, when data fetch is given
+      without --yes, then DS.CONSENT_REQUIRED names the flag, nothing is written and the exit
+      status is 2.
+    state: passed
+    evidence: '"assert "--yes" in _stderr(result)" -- tests/test_data_fetch.py:372'
+    evidence_level: unit
+  - id: R14.3
+    text: >-
+      Given a completed fetch, when the sandbox is diffed, then every created or changed path
+      lies under the data home's datasets or consent directories and the study tree's files,
+      modes and modification times are unchanged.
+    state: passed
+    evidence: '"assert _outside(changed, before, after) == [], "a fetch wrote outside the data home"" -- tests/test_data_fetch.py:443'
+    evidence_level: unit
+  - id: R14.4
+    text: >-
+      Given fetched bytes that fail their recorded digest, when the fetch completes, then
+      PIN.MISMATCH is reported, nothing lands in the dataset root, and the staging directory is
+      named.
+    state: passed
+    evidence: '"assert "PIN.MISMATCH" in _stderr(result)" -- tests/test_data_fetch.py:485'
+    evidence_level: unit
+  - id: R14.5
+    text: >-
+      Given a dataset already present and matching, when data fetch is repeated, then no network
+      call is made and the exit status is 0.
+    state: passed
+    evidence: '"assert ledger.calls == [], "a present, matching dataset must not be pulled again"" -- tests/test_data_fetch.py:505'
+    evidence_level: unit
+  - id: R14.6
+    text: >-
+      Given a dataset that is absent, when any verb other than data is used, then that verb
+      reports its finding and performs no fetch and no clone.
+    state: passed
+    evidence: '"assert ledger.remote == [], "no verb other than `data` may fetch or clone"" -- tests/test_data_fetch.py:645'
+    evidence_level: unit
+  - id: R14.7
+    text: >-
+      Given a fetch that ran, when the executed subprocesses are recorded, then the only
+      remote-touching binary is the downloader invoked with its download subcommand and no
+      upload or create command is executed.
+    state: passed
+    evidence: '"assert all("upload" not in call and "create" not in call for call in ledger.calls)" -- tests/test_data_fetch.py:451'
+    evidence_level: unit
+body: |
+  data fetch is the only verb that moves bytes, it moves them pull-only, and it writes inside
+  the data root only; pin verify owns the flags. Consent is one file per grant, per machine.
+  The manifest, the notes and the git state of the study are untouched by a fetch, which is
+  what makes the perimeter a set a test can assert.

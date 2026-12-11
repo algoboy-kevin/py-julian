@@ -4,19 +4,19 @@ statement: "The cross-repository index is rebuilt from the repositories themselv
 rationale: "An authored index drifts from the repositories and becomes a second place to be wrong."
 priority: should
 phase: post-mvp
-state: draft
-features: []
+state: done
+features: ["F10", "F11"]
 needs: []
 blocked: false
 criteria:
-- id: R9.1
-  text: "Given a built index, when it is deleted and rebuilt, then the result is byte-identical."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
-- id: R9.2
-  text: "Given a repository absent from the seed, when a scan of its root runs, then it is reported as adoptable."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
+  - id: R9.1
+    text: "Given a built index, when it is deleted and rebuilt, then the result is byte-identical."
+    state: passed
+    evidence: '"assert after == before" -- tests/test_catalog.py:156'
+    evidence_level: unit
+  - id: R9.2
+    text: "Given a repository absent from the seed, when a scan of its root runs, then it is reported as adoptable."
+    state: passed
+    evidence: '"assert {found.slug for found in report.found} == {"tape-queue", "second-study"}" -- tests/test_catalog.py:294'
+    evidence_level: integration
 body: ''

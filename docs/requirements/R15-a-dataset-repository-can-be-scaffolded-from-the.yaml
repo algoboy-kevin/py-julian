@@ -1,0 +1,66 @@
+id: R15
+title: "A dataset repository can be scaffolded from the study record"
+statement: >-
+  When the operator scaffolds a dataset repository, the system shall emit the dataset card, the
+  LFS attributes, one directory per pin, the manifest template and the column dictionary from
+  the study's own pins, as text only, and shall refuse to overwrite a file that exists.
+rationale: >-
+  A dataset repository that is laid out by hand drifts from the record it is supposed to
+  mirror, and a scaffold that guesses a schema it does not own invents a second truth.
+priority: should
+phase: "0.2.0"
+state: done
+features: ["F20"]
+needs: []
+blocked: false
+criteria:
+  - id: R15.1
+    text: >-
+      Given a study with pins on one dataset and an empty target directory, every rendered file
+      is byte-identical to its golden and one data directory exists per pin.
+    state: passed
+    evidence: '"assert _files(out) == _files(GOLDEN)" -- tests/test_data_init.py:171'
+    evidence_level: unit
+  - id: R15.2
+    text: >-
+      Given a plain run (no --refresh) into a target file that already exists, nothing is written:
+      the refusal is the whole run, with no partial write; a --refresh rewrites only the files
+      julian generated and still refuses a path outside them.
+    state: passed
+    evidence: '"assert not (out / "data").exists()" -- tests/test_data_init.py:273'
+    evidence_level: unit
+  - id: R15.3
+    text: >-
+      Given a target directory inside the study tree, nothing is written there or in the study
+      tree, and the exit status is 2.
+    state: passed
+    evidence: '"assert _snapshot(study) == before" -- tests/test_data_init.py:290'
+    evidence_level: unit
+  - id: R15.4
+    text: >-
+      Given a pin whose members end in .parquet, when the scaffold renders its attributes file,
+      then the LFS filter line for that suffix is present.
+    state: passed
+    evidence: '"assert ''*.parquet filter=lfs diff=lfs merge=lfs -text'' in filters" -- tests/test_data_init.py:352'
+    evidence_level: unit
+  - id: R15.5
+    text: >-
+      Given a scaffold run, when the study repository is inspected, then no file in it changed
+      and no network call was made.
+    state: passed
+    evidence: '"assert _snapshot(study) == before" -- tests/test_data_init.py:206'
+    evidence_level: unit
+  - id: R15.6
+    text: >-
+      Given a scaffold whose dataset revision the study has since re-pointed, when data init
+      --refresh is given that directory, then every generated file states the new revision, the
+      operator's files stay byte-identical, and the rendered bytes equal a fresh init on the same
+      manifest.
+    state: passed
+    evidence: '"def test_a_refresh_follows_the_re_pointed_revision_and_keeps_operator_bytes(" -- tests/test_data_init.py:537'
+    evidence_level: unit
+body: |
+  The scaffold is a pure function from the study manifest to a path-to-text mapping, tested
+  byte for byte like the study renderer. It derives the layout from the pins, so this is not a
+  second record: the study manifest stays the source of truth and the dataset repository's
+  manifest template says so.

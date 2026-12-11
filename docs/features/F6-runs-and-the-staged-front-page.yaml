@@ -1,0 +1,13 @@
+id: F6
+title: "Runs and the staged front page"
+layer: "method"
+state: in_progress
+needs: ["F1", "F5"]
+optional_needs: []
+specs: ["S6"]
+requirements: ["R4", "R5"]
+paths: ["src/julian/runs.py", "src/julian/readme.py", "tests/test_runs.py", "tests/test_readme.py"]
+blocked: false
+body: |
+  The run indexer reports a stale, dead, dirty-tree, claim-less or badly-verified run; a run's manifest is immutable and the verification link lives in the index. The README parser enforces the stage contract on the root README only: notes/ is non-authoritative prose and a second notes/README.md is a doctor warning.
+  Built by card t_a9fd1129.

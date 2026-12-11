@@ -1,0 +1,13 @@
+id: F15
+title: "Pilot: the first real study run through the tool"
+layer: "validation"
+state: planned
+needs: ["F1", "F2", "F4", "F5", "F6", "F14"]
+optional_needs: []
+specs: ["S15"]
+requirements: []
+paths: ["README.md", "notes/thesis.md", "notes/HANDOVER.md"]
+blocked: false
+body: |
+  A study of the owner's own tape, end to end: pin, claim, run, finding, verdict, release. Its job is to find what no test can — where the objects are too heavy, too thin, or in the wrong order — before the design is called finished.
+  Built by card t_9108b2c3.

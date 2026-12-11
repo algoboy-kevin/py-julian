@@ -4,19 +4,19 @@ statement: "Every input is pinned with a fingerprint, size and provenance, and i
 rationale: "A run that cannot prove its inputs cannot be re-derived, which is the failure this product exists to prevent."
 priority: must
 phase: mvp
-state: draft
-features: []
+state: done
+features: ["F3", "F4"]
 needs: []
 blocked: false
 criteria:
-- id: R3.1
-  text: "Given a pinned artifact whose bytes changed, when the pin is verified, then the check fails and names the pin."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
-- id: R3.2
-  text: "Given a pin with no remote copy, when a release or retirement is attempted, then the operation is refused and names the pin."
-  state: not_run
-  evidence: ""
-  evidence_level: unit
+  - id: R3.1
+    text: "Given a pinned artifact whose bytes changed, when the pin is verified, then the check fails and names the pin."
+    state: passed
+    evidence: '"assert {diagnostic.code for diagnostic in diagnostics} == {"PIN.MISMATCH"}" -- tests/test_pins.py:239'
+    evidence_level: unit
+  - id: R3.2
+    text: "Given a pin with no remote copy, when a release or retirement is attempted, then the operation is refused and names the pin."
+    state: passed
+    evidence: '"assert pinned == ["legacy_feed"], "the refusal names the pin, not just the repository"" -- tests/test_release_retire.py:310'
+    evidence_level: integration
 body: ''
