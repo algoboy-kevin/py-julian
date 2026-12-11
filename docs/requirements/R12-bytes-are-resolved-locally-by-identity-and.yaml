@@ -10,48 +10,54 @@ rationale: >-
   fails there is a gate nobody can clear without hand-editing a manifest.
 priority: must
 phase: "0.2.0"
-state: draft
+state: done
 features: ["F17"]
 needs: []
 blocked: false
 criteria:
   - id: R12.1
     text: >-
-      Given no local copy of a declared dataset, when check runs, then it exits 0 and reports
-      PIN.LOCAL_ABSENT for every affected pin.
-    state: not_run
-    evidence_level: none
+      Given no local copy of a declared dataset, when check is given that workspace, then
+      PIN.LOCAL_ABSENT is reported for every affected pin and the exit status is 0.
+    state: passed
+    evidence: '"assert "PIN.LOCAL_ABSENT" in result.output" -- tests/test_datasets.py:770'
+    evidence_level: unit
   - id: R12.2
     text: >-
-      Given the same workspace, when run, gate or release publish runs, then it exits 2 and
-      the refusal names the dataset and the exact julian data fetch command.
-    state: not_run
-    evidence_level: none
+      Given the same workspace, when run, gate or release publish is given it, then the refusal
+      names the dataset and the exact julian data fetch command, with exit status 2.
+    state: passed
+    evidence: '"assert "julian data fetch raw" in _stderr(result)" -- tests/test_datasets.py:860'
+    evidence_level: unit
   - id: R12.3
     text: >-
       Given a dataset present in both the data home and a sibling checkout, when a pin is
       verified, then DS.MULTIPLE_ROOTS is reported and the root that won is named.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert _codes(findings) == ["DS.MULTIPLE_ROOTS"]" -- tests/test_datasets.py:423'
+    evidence_level: unit
   - id: R12.4
     text: >-
       Given any resolved dataset, when the manifest is written, then it contains no absolute
       path and no machine-specific field.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert str(home) not in (root / "RESEARCH.toml").read_text(encoding="utf-8")" -- tests/test_datasets.py:518'
+    evidence_level: unit
   - id: R12.5
     text: >-
-      Given a dataset absent from every root, when check runs, then its report states how many
-      pins were not re-hashed because the bytes are absent.
-    state: not_run
-    evidence_level: none
+      Given a dataset absent from every root, when check reports it, then the report states how
+      many pins were not re-hashed because the bytes are absent.
+    state: passed
+    evidence: '"assert "1 pin(s) not re-hashed" in result.output" -- tests/test_datasets.py:771'
+    evidence_level: unit
   - id: R12.6
     text: >-
       Given a dataset checkout that is present locally, when a pin is verified without asking a
       remote, then every pinned member is hashed at the resolved root, a mismatch names the
       member and the root, and no network call is made and no credential is read.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert str(checkout.resolve()) in result.output" -- tests/test_datasets.py:881'
+    evidence_level: unit
 body: |
   Resolution order: an explicit --data-root wins and fails hard; then the data home
   ($JULIAN_DATA_HOME/datasets/<owner>/<name>/<commit>/); then a sibling checkout ../<name>/.
