@@ -2,7 +2,7 @@
 id: S21
 title: "Derived dataset provenance contract"
 summary: "What a derived dataset must name, and how its invalidation travels."
-state: draft
+state: implemented
 requirements: ["R16"]
 needs: ["S16"]
 paths: ["src/julian/manifest.py", "src/julian/validate.py", "tests/"]
@@ -32,8 +32,10 @@ producer     = "R7"           # the run that produced it
    `DS.CYCLE`. A pin of the derived dataset that names a parent outside it is allowed and is
    the normal case: it is how the provenance is expressed for consumers.
 3. `derived_from` or `producer` on a dataset whose role is not `derived` is `DS.PROVENANCE`.
-4. Invalidation is the existing transitive walk: a refuted probe or an invalidated parent pin
-   invalidates the derived pin and every run consuming it. No second mechanism.
+4. Invalidation is the existing transitive walk: an invalidated parent pin invalidates the derived
+   pin and every run consuming it, reported as `CASCADE.PIN_DESCENDANT` and `CASCADE.PIN_RUN`. No
+   second mechanism. A refuted probe on a parent pin reaches a consuming run through rule 5's run
+   block, not through a pin cascade; making that transitive is R16.5 and is not implemented.
 5. A derived dataset may be absent locally like any other: `PIN.LOCAL_ABSENT`, and its
    provenance is still reported.
 
