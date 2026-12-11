@@ -331,6 +331,31 @@ def adoption_file(home: str | Path | None = None) -> Path:
     return directory / ADOPTED_FILE
 
 
+def cache_root(repo: str, *, home: str | Path | None = None) -> Path:
+    """The materialised cache of one identity: ``<home>/datasets/<owner>/<name>``.
+
+    ``data fetch`` stages and lands under this root and :func:`resolve` looks
+    there, so the cache layout has exactly one statement in the codebase (S19).
+    """
+    directory = data_home() if home is None else Path(home).expanduser()
+    owner, name = _split_identity(repo)
+    return Path(directory, "datasets", *[part for part in (owner, name) if part])
+
+
+def consent_file(repo: str, commit: str, *, home: str | Path | None = None) -> Path:
+    """``<home>/consent/<owner>/<name>@<commit>``: one standing grant per commit.
+
+    Standing consent is per identity *and* per commit, so a new capture needs a
+    new grant; ``data fetch`` creates the file exclusively and never rewrites an
+    existing one (S19).
+    """
+    directory = data_home() if home is None else Path(home).expanduser()
+    owner, name = _split_identity(repo)
+    return Path(
+        directory, "consent", *[part for part in (owner,) if part], f"{name}@{commit}"
+    )
+
+
 def adoptions(home: str | Path | None = None) -> dict[str, Path]:
     """``{repo identity: checkout path}`` recorded by ``data adopt``.
 
@@ -543,7 +568,7 @@ def resolve(
     repo = _text(entry.get("repo"))
     revision = _text(entry.get("revision"))
     members = dataset_members(doc, ident)
-    owner, name = _split_identity(repo)
+    _, name = _split_identity(repo)
     directory = data_home() if home is None else Path(home).expanduser()
 
     candidates: list[tuple[str, Path]] = []
@@ -552,9 +577,7 @@ def resolve(
         candidates.append(("adopted", adopted))
     commit = _commit_label(revision)
     if commit:
-        candidates.append(
-            ("cache", Path(directory, "datasets", *[p for p in (owner, name, commit) if p]))
-        )
+        candidates.append(("cache", cache_root(repo, home=directory) / commit))
     if name:
         candidates.append(("sibling", base.parent / name))
 

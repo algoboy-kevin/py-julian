@@ -6,11 +6,11 @@ implemented exits 2 and names the kanban card that implements it, so nothing
 here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
-``data`` group (``status`` and ``adopt`` here; ``fetch`` and ``init`` arrive
-with later cards) and the read-only ``gate`` — and adding another is a PRD
-change, not a flag. ``sync`` is the one exception: it exists only to refuse, so
-a typo cannot be mistaken for a missing command. ``push``, ``pull`` and remote
-management have no verb at all.
+``data`` group (``status``, ``fetch`` and ``adopt`` here; ``init`` arrives with
+S20) and the read-only ``gate`` — and adding another is a PRD change, not a
+flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
+be mistaken for a missing command. ``push``, ``pull`` and remote management
+have no verb at all.
 
 Rule the scaffold already obeys: importing this module must stay cheap. Do not
 import tomlkit, httpx, pyarrow or anything else at module level — the CLI is run
@@ -44,10 +44,12 @@ CARDS: dict[str, str] = {
 }
 
 #: The one transport word julian refuses to implement. Printed verbatim, to
-#: stderr, exit 2 — a refusal must look exactly like a refusal.
+#: stderr, exit 2 — a refusal must look exactly like a refusal. Since D1 = B
+#: (2026-12-11) the sentence cannot say julian moves no bytes: `data fetch`
+#: does, into the data root, and this line has to say so (PRD §2.2, §9).
 SYNC_REFUSAL = (
-    "julian does not move bytes: push, pull and remote management are out of "
-    "scope (PRD 2.2)"
+    "julian has no sync verb: remote management is out of scope; only "
+    "`julian data fetch` moves bytes, and only into the data root (PRD 2.2)"
 )
 
 # Stub commands do not enforce PRD arity: a stub refuses before it looks at its
@@ -82,7 +84,7 @@ def version() -> None:
 
 @main.command()
 def sync() -> None:
-    """Refuse transport operations: julian never moves bytes (PRD 2.2)."""
+    """Refuse transport operations: only data fetch moves bytes (PRD 2.2)."""
     click.echo(SYNC_REFUSAL, err=True)
     raise SystemExit(2)
 
@@ -649,20 +651,22 @@ def gaps(name: str) -> None:
         click.echo(f"{name}: complete, present and verified")
 
 
-# --- data: where a dataset lives on this machine (S17), never a fetch ------
+# --- data: where a dataset lives on this machine (S17), and the one fetch --
 
 
 @main.group(invoke_without_command=True)
 @click.pass_context
 def data(ctx: click.Context) -> None:
-    """Report where each dataset resolves, or adopt a local checkout.
+    """Report where each dataset resolves, adopt a checkout, or fetch one.
 
-    Everything here is offline and read-only: adoption is resolution, not
+    status and adopt are offline and read-only: adoption is resolution, not
     materialisation, so a machine that will never fetch can still check a study
-    against an existing checkout (S17).
+    against an existing checkout (S17). fetch is the single exception in the
+    product — the one verb that moves bytes, and only into the data root (S19,
+    PRD §2.2 as amended by D1 = B).
     """
     if ctx.invoked_subcommand is None:
-        click.echo("data: a subcommand is required: status, adopt", err=True)
+        click.echo("data: a subcommand is required: status, fetch, adopt", err=True)
         raise SystemExit(2)
 
 
@@ -929,6 +933,60 @@ def data_adopt(dataset_id: str | None, path: str | None, forget_id: str | None) 
     if _print_diagnostics(diagnostics):
         raise SystemExit(2)
     click.echo(f"{dataset_id} adopted at {(Path(path or '').expanduser().resolve())}")
+
+
+@data.command(name="fetch")
+@click.argument("dataset_ids", nargs=-1, metavar="[<id>...]")
+@click.option(
+    "--all",
+    "every",
+    is_flag=True,
+    default=False,
+    help="Fetch every declared dataset instead of naming ids.",
+)
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="Preflight only: members, bytes, free disk and destination; no network, no write.",
+)
+@click.option(
+    "--yes",
+    "yes",
+    is_flag=True,
+    default=False,
+    help="Consent to the pull without prompting; records a standing grant.",
+)
+@click.option(
+    "--into",
+    "into",
+    default=None,
+    metavar="DIR",
+    help="Destination root for this call (default: <data home>/datasets/<owner>/<name>).",
+)
+def data_fetch(dataset_ids, every: bool, dry_run: bool, yes: bool, into: str | None) -> None:
+    """Pull a dataset's pinned members into the data root; the one byte-moving verb.
+
+    Offline preflight first (members, bytes, free disk, destination), then
+    consent — a standing grant, ``--yes``, or an interactive ``[y/N]`` — then
+    one downloader call into a staging directory, a digest check there, and a
+    rename into ``<root>/<commit>/<pin path>``. Nothing in the study repository
+    changes: no manifest key, no note, no git state (S19).
+    """
+    from julian import data as materialise
+
+    root = _claims_root("data fetch")
+    diagnostics = materialise.fetch(
+        root,
+        list(dataset_ids),
+        every=every,
+        dry_run=dry_run,
+        yes=yes,
+        into=into,
+    )
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
 
 
 #: The run classes a manifest may declare (PRD §6.3). Mirrors ``julian.model``;
