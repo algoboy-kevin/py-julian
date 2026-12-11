@@ -41,12 +41,22 @@ ancestry reaches it is invalidated too. :func:`invalidated_pins` walks parents
 depth-first with a visited set, so a diamond is reported once, a grandparent is
 reached, and a loop terminates instead of recursing.
 
+A study that reads from more than one dataset declares them as ``[[dataset]]``
+tables (S16): an id, a repository identity, a role, a revision and a
+visibility. A pin names one with ``dataset = "<id>"``; a pin that names none is
+on the implicit ``self`` dataset, whose root is the study repository. This
+module resolves a dataset to the machine-local root its bytes live at (S17 —
+explicit root, adopted checkout, materialised cache, sibling, absent) and never
+moves or fetches a byte while doing it.
+
 Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
 ``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNREACHABLE``,
-``PIN.UNKNOWN``, ``PIN.GAP``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED`` and
-``PIN.INVALIDATED``. Manifest problems keep ``MANIFEST.*`` and diagnostics from
-:mod:`julian.hashing` pass through.
+``PIN.UNKNOWN``, ``PIN.GAP``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
+``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
+``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
+``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT`` and ``DS.ADOPT``. Manifest problems keep
+``MANIFEST.*`` and diagnostics from :mod:`julian.hashing` pass through.
 """
 
 from __future__ import annotations
@@ -61,7 +71,23 @@ from julian.model import Diagnostic
 __all__ = [
     "INVALIDATED_KEY",
     "MANIFEST_NAME",
+    "DATASET",
+    "SELF",
+    "ABSENT",
     "add",
+    "adopt",
+    "adoptions",
+    "dataset_of",
+    "dataset_members",
+    "declaration_findings",
+    "declaration_index",
+    "declared",
+    "data_home",
+    "declaration_hint",
+    "forget",
+    "local_absence",
+    "resolve",
+    "resolve_pin",
     "verify",
     "gaps",
     "invalidated",
@@ -93,6 +119,542 @@ LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
 #: Upper bound on a pointer file's size. A real object is never this small, and
 #: a larger file is hashed normally even if it happens to start with the marker.
 LFS_POINTER_LIMIT = 1024
+
+#: The array of tables that declares the datasets a study reads from (S16).
+DATASET = "dataset"
+
+#: The study repository's own dataset, never written to the file (S16).
+SELF = "self"
+
+#: The roles a declared dataset may take (S16).
+DATASET_ROLES = ("captured", "derived", "reference")
+
+#: The visibility a declared dataset may take (S16).
+DATASET_VISIBILITIES = ("public", "private")
+
+#: The machine-local file that records adopted checkouts, under the data home.
+ADOPTED_FILE = "adopted.toml"
+
+#: The array of tables that file holds.
+ADOPTED = "adopted"
+
+#: Returned by :func:`resolve` when no root answers for a dataset (S17).
+ABSENT = "absent"
+
+
+# --- datasets: the declaration (S16) ---------------------------------------
+
+
+def _text(value: Any) -> str:
+    """Return ``value`` as a stripped string (``tomlkit`` items included)."""
+    unwrap = getattr(value, "unwrap", None)
+    if callable(unwrap):
+        value = unwrap()
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def declared(doc: Any) -> list[Any]:
+    """The ``[[dataset]]`` entries of ``doc``, in manifest order."""
+    entries = doc.get(DATASET, []) if hasattr(doc, "get") else []
+    if isinstance(entries, (list, tuple)):
+        return list(entries)
+    return []
+
+
+def declaration_index(doc: Any) -> dict[str, Any]:
+    """``{id: entry}`` in manifest order; a later duplicate never shadows one."""
+    index: dict[str, Any] = {}
+    for entry in declared(doc):
+        if not hasattr(entry, "get"):
+            continue
+        ident = _text(entry.get("id"))
+        if ident and ident not in index:
+            index[ident] = entry
+    return index
+
+
+def dataset_of(entry: Any) -> str:
+    """The dataset a pin names; no ``dataset`` key is the implicit ``self``."""
+    value = _text(entry.get("dataset"))
+    return value or SELF
+
+
+def _absolute(value: str) -> bool:
+    """True when ``value`` names a path on this machine, not an identity."""
+    return Path(value).is_absolute()
+
+
+def declaration_findings(doc: Any) -> list[Diagnostic]:
+    """The ``DS.*`` findings a dataset declaration and its pins produce (S16).
+
+    Declaration-level: ``DS.ROLE`` for an unknown role, ``DS.IDENTITY`` for an
+    empty or absolute ``repo``, ``DS.REVISION_UNRECORDED`` (warning) for a
+    captured dataset with no revision. Pin-level: ``DS.UNKNOWN`` when a pin
+    names an id no declaration carries, ``DS.REMOTE_DERIVED`` when a pin names
+    both a dataset and a remote (the remote derives from identity and path).
+    A duplicate id is ``DS.DUP_ID`` and comes from :mod:`julian.manifest`,
+    which already owns duplicate detection (S16 composition).
+    """
+    diagnostics: list[Diagnostic] = []
+    index = declaration_index(doc)
+    for ident, entry in index.items():
+        role = _text(entry.get("role"))
+        repo = _text(entry.get("repo"))
+        if role and role not in DATASET_ROLES:
+            diagnostics.append(
+                Diagnostic(
+                    "DS.ROLE",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r} records role {role!r}; a role is one of"
+                        f" {', '.join(DATASET_ROLES)}"
+                    ),
+                )
+            )
+        if not repo or _absolute(repo):
+            why = "is empty" if not repo else f"is the path {repo!r}"
+            diagnostics.append(
+                Diagnostic(
+                    "DS.IDENTITY",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r}: repo {why}; a dataset is identified by a"
+                        " repository identity (hf:owner/name), never a path"
+                    ),
+                )
+            )
+        if role == "captured" and not _text(entry.get("revision")):
+            diagnostics.append(
+                Diagnostic(
+                    "DS.REVISION_UNRECORDED",
+                    "warn",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r} is captured but records no revision;"
+                        " record the commit the bytes were captured at"
+                    ),
+                )
+            )
+    for entry in _entries(doc):
+        name = _text(entry.get("name"))
+        ident = _text(entry.get("dataset"))
+        if not ident or ident == SELF:
+            continue
+        if ident not in index:
+            diagnostics.append(
+                Diagnostic(
+                    "DS.UNKNOWN",
+                    "error",
+                    subject=name or ident,
+                    hint=(
+                        f"pin {name!r} names dataset {ident!r}, which no [[dataset]]"
+                        f" entry in {MANIFEST_NAME} declares"
+                    ),
+                )
+            )
+        if _text(entry.get("remote")):
+            diagnostics.append(
+                Diagnostic(
+                    "DS.REMOTE_DERIVED",
+                    "error",
+                    subject=name or ident,
+                    hint=(
+                        f"pin {name!r} records both dataset {ident!r} and a remote;"
+                        " a dataset pin's remote derives from the dataset's identity"
+                        " and the pin's path, so recording both is refused"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+# --- datasets: the machine-local root (S17) --------------------------------
+
+
+def _split_identity(repo: str) -> tuple[str, str]:
+    """``(owner, name)`` of a repository identity; the scheme is dropped.
+
+    ``hf:owner/name`` and ``github:owner/name`` both yield ``(owner, name)``;
+    an identity with no slash yields ``("", name)``.
+    """
+    _, _, rest = repo.partition(":")
+    if not rest:
+        rest = repo
+    parts = [part for part in rest.strip("/").split("/") if part]
+    if len(parts) >= 2:
+        return parts[-2], parts[-1]
+    return "", (parts[0] if parts else "")
+
+
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _commit_label(revision: str) -> str:
+    """Return ``revision`` when it is a commit-looking hex id, else ``""``.
+
+    The materialised cache is keyed by the resolved commit, never by a branch
+    or tag label (S17). A label cannot be resolved offline, so a label-keyed
+    cache is not consulted at all rather than guessed at.
+    """
+    value = revision.strip().lower()
+    if 7 <= len(value) <= 40 and all(character in _HEX_DIGITS for character in value):
+        return value
+    return ""
+
+
+def data_home() -> Path:
+    """``$JULIAN_DATA_HOME``, else ``$XDG_DATA_HOME/julian``, else ``~/.local/share/julian``."""
+    import os
+
+    configured = os.environ.get("JULIAN_DATA_HOME")
+    if configured:
+        return Path(configured).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return Path(xdg).expanduser() / "julian"
+    return Path("~/.local/share/julian").expanduser()
+
+
+def adoption_file(home: str | Path | None = None) -> Path:
+    """The machine-local adoption file under the data home."""
+    directory = data_home() if home is None else Path(home).expanduser()
+    return directory / ADOPTED_FILE
+
+
+def adoptions(home: str | Path | None = None) -> dict[str, Path]:
+    """``{repo identity: checkout path}`` recorded by ``data adopt``.
+
+    The mapping lives outside the study repository, so which checkout a
+    machine uses never reaches the manifest (S17 verification 3). A missing
+    file is simply "nothing adopted".
+    """
+    document, problems = manifest.load(adoption_file(home))
+    if document is None:
+        return {}
+    found: dict[str, Path] = {}
+    entries = document.get(ADOPTED, [])
+    if not isinstance(entries, (list, tuple)):
+        return found
+    for entry in entries:
+        if not hasattr(entry, "get"):
+            continue
+        repo = _text(entry.get("repo"))
+        location = _text(entry.get("path"))
+        if repo and location:
+            found[repo] = Path(location).expanduser()
+    return found
+
+
+def _write_adoptions(home: str | Path | None, mapping: dict[str, Path]) -> None:
+    """Rewrite the adoption file deterministically through the tomlkit seam."""
+    target = adoption_file(home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    document = manifest.create()
+    entries = manifest.array_of_tables(document, ADOPTED)
+    for repo in sorted(mapping):
+        entries.append({"repo": repo, "path": mapping[repo].as_posix()})
+    manifest.dump(document, target)
+
+
+def declaration_hint(dataset_id: str) -> str:
+    """The remedy a missing declaration or root names, shared by every verb."""
+    return (
+        f"declare it with a [[dataset]] entry (id = \"{dataset_id}\"), then record a"
+        f" checkout with `julian data adopt {dataset_id} <path>` or fetch it with"
+        f" `julian data fetch {dataset_id}`"
+    )
+
+
+def adopt(
+    root: str | Path,
+    dataset_id: str,
+    path: str | Path,
+    *,
+    home: str | Path | None = None,
+) -> list[Diagnostic]:
+    """Record a machine-local checkout so ``dataset_id`` resolves without a fetch.
+
+    Adoption is resolution, not materialisation: no byte is read or written
+    outside the data home, and the study manifest is never touched (S17). The
+    mapping is keyed by the dataset's repository identity, so two studies that
+    both call a dataset ``raw`` do not collide.
+    """
+    base = Path(root).resolve()
+    document, problems = _load(base)
+    if document is None:
+        return problems
+    ident = (dataset_id or "").strip()
+    entry = declaration_index(document).get(ident)
+    if entry is None:
+        return [
+            Diagnostic(
+                "DS.UNKNOWN",
+                "error",
+                subject=ident,
+                hint=f"no [[dataset]] entry with id {ident!r} in {MANIFEST_NAME}; "
+                + declaration_hint(ident),
+            )
+        ]
+    target = Path(path).expanduser()
+    if not target.is_dir():
+        return [
+            Diagnostic(
+                "DS.ADOPT",
+                "error",
+                subject=ident,
+                hint=(
+                    f"{target} is not a directory; `julian data adopt` points at an"
+                    " existing checkout, it does not create one"
+                ),
+            )
+        ]
+    repo = _text(entry.get("repo"))
+    mapping = adoptions(home)
+    mapping[repo] = target.resolve()
+    _write_adoptions(home, mapping)
+    return []
+
+
+def forget(
+    root: str | Path,
+    dataset_id: str,
+    *,
+    home: str | Path | None = None,
+) -> list[Diagnostic]:
+    """Remove the machine-local mapping for ``dataset_id``; idempotent."""
+    base = Path(root).resolve()
+    document, problems = _load(base)
+    if document is None:
+        return problems
+    ident = (dataset_id or "").strip()
+    entry = declaration_index(document).get(ident)
+    if entry is None:
+        return [
+            Diagnostic(
+                "DS.UNKNOWN",
+                "error",
+                subject=ident,
+                hint=f"no [[dataset]] entry with id {ident!r} in {MANIFEST_NAME}",
+            )
+        ]
+    repo = _text(entry.get("repo"))
+    mapping = adoptions(home)
+    if repo not in mapping:
+        return []
+    del mapping[repo]
+    _write_adoptions(home, mapping)
+    return []
+
+
+def dataset_members(doc: Any, dataset_id: str) -> list[str]:
+    """The member paths the pins of one dataset record, in manifest order."""
+    wanted = (dataset_id or SELF).strip() or SELF
+    found: list[str] = []
+    for entry in _entries(doc):
+        if dataset_of(entry) != wanted:
+            continue
+        for member in _recorded(entry):
+            if member not in found:
+                found.append(member)
+    return found
+
+
+def _recorded(entry: Any) -> list[str]:
+    """The member paths a pin records, without expanding a directory."""
+    explicit = entry.get("paths")
+    if explicit:
+        return [str(path) for path in explicit]
+    recorded = _text(entry.get("path"))
+    return [recorded] if recorded else []
+
+
+def _has_member(root: Path, members: list[str]) -> bool:
+    """True when ``root`` holds at least one of ``members``."""
+    return any((root / member).exists() for member in members)
+
+
+def resolve(
+    root: str | Path,
+    dataset_id: str,
+    *,
+    doc: Any | None = None,
+    data_root: str | Path | None = None,
+    home: str | Path | None = None,
+) -> tuple[Path | None, str, list[Diagnostic]]:
+    """Answer where one dataset's bytes are on this machine: ``(root, kind, findings)``.
+
+    Order, first match wins (S17): an explicit ``data_root`` (which never falls
+    through — a wrong explicit root is a failure, not a hint), then an adopted
+    checkout, then ``$JULIAN_DATA_HOME/datasets/<owner>/<name>/<commit>/`` for
+    a revision that is a commit, then a sibling ``../<name>/`` beside the
+    study, then absent. ``kind`` is ``self``, ``data-root``, ``adopted``,
+    ``cache``, ``sibling`` or :data:`ABSENT`; a second root that also matches is
+    ``DS.MULTIPLE_ROOTS`` and names the winner.
+
+    The function reads the filesystem only: no socket, no credential, no byte
+    written (S17).
+    """
+    base = Path(root).resolve()
+    ident = (dataset_id or "").strip()
+    if ident in ("", SELF):
+        return base, SELF, []
+    if doc is None:
+        doc, problems = _load(base)
+        if doc is None:
+            return None, ABSENT, problems
+    entry = declaration_index(doc).get(ident)
+    if entry is None:
+        return None, ABSENT, [
+            Diagnostic(
+                "DS.UNKNOWN",
+                "error",
+                subject=ident,
+                hint=f"no [[dataset]] entry with id {ident!r} in {MANIFEST_NAME}; "
+                + declaration_hint(ident),
+            )
+        ]
+
+    if data_root is not None:
+        explicit = Path(data_root).expanduser()
+        if not explicit.is_dir():
+            return None, "data-root", [
+                Diagnostic(
+                    "DS.DATA_ROOT",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"--data-root {explicit} is not a directory; an explicit root"
+                        " never falls through to another one (S17)"
+                    ),
+                )
+            ]
+        return explicit.resolve(), "data-root", []
+
+    repo = _text(entry.get("repo"))
+    revision = _text(entry.get("revision"))
+    members = dataset_members(doc, ident)
+    owner, name = _split_identity(repo)
+    directory = data_home() if home is None else Path(home).expanduser()
+
+    candidates: list[tuple[str, Path]] = []
+    adopted = adoptions(directory).get(repo)
+    if adopted is not None:
+        candidates.append(("adopted", adopted))
+    commit = _commit_label(revision)
+    if commit:
+        candidates.append(
+            ("cache", Path(directory, "datasets", *[p for p in (owner, name, commit) if p]))
+        )
+    if name:
+        candidates.append(("sibling", base.parent / name))
+
+    matched: list[tuple[str, Path]] = []
+    for kind, path in candidates:
+        if not path.is_dir():
+            continue
+        if kind != "adopted" and members and not _has_member(path, members):
+            continue
+        matched.append((kind, path))
+    if not matched:
+        return None, ABSENT, []
+    winner_kind, winner_path = matched[0]
+    findings: list[Diagnostic] = []
+    if len(matched) > 1:
+        others = ", ".join(
+            f"{kind} {path}" for kind, path in matched[1:]
+        )
+        findings.append(
+            Diagnostic(
+                "DS.MULTIPLE_ROOTS",
+                "warn",
+                subject=ident,
+                hint=(
+                    f"dataset {ident!r} resolves to {winner_kind} {winner_path}, but"
+                    f" {others} also match; the first match wins and the root that won"
+                    " is the one whose bytes are hashed (S17)"
+                ),
+            )
+        )
+    return winner_path, winner_kind, findings
+
+
+def resolve_pin(
+    root: str | Path,
+    name: str,
+    *,
+    data_root: str | Path | None = None,
+    home: str | Path | None = None,
+) -> tuple[Path | None, str, list[Diagnostic]]:
+    """Resolve the dataset root a recorded pin's bytes live at (S17).
+
+    A pin that names no dataset is on ``self`` and resolves to the study root;
+    any other id goes through :func:`resolve`.
+    """
+    base = Path(root).resolve()
+    document, problems = _load(base)
+    if document is None:
+        return None, "", problems
+    entry = _known(document, name)
+    if entry is None:
+        return None, "", [_unknown(name)]
+    ident = dataset_of(entry)
+    if ident == SELF:
+        return base, SELF, []
+    return resolve(base, ident, doc=document, data_root=data_root, home=home)
+
+
+def local_absence(
+    root: str | Path,
+    doc: Any,
+    names: Iterable[str] | None = None,
+) -> list[Diagnostic]:
+    """One ``PIN.LOCAL_ABSENT`` error per dataset a run's input pins need (S17).
+
+    ``names`` is the set of pins an operation consumes (a run's ``pins``); with
+    no names every pin is considered. ``self`` is never absent.
+    """
+    base = Path(root).resolve()
+    index = _index(doc)
+    wanted = [str(name) for name in names] if names is not None else list(index)
+    diagnostics: list[Diagnostic] = []
+    seen: set[str] = set()
+    for name in wanted:
+        entry = index.get(name)
+        if entry is None:
+            continue
+        ident = dataset_of(entry)
+        if ident == SELF or ident in seen:
+            continue
+        seen.add(ident)
+        root_, _, findings = resolve(base, ident, doc=doc)
+        if root_ is None:
+            declared_ident = any(
+                finding.code == "DS.UNKNOWN" for finding in findings
+            )
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.LOCAL_ABSENT",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r} has no local checkout; fetch it with"
+                        f" `julian data fetch {ident}` or point julian at an existing"
+                        f" one with `julian data adopt {ident} <path>`"
+                        + (
+                            "; the manifest declares no such dataset"
+                            if declared_ident
+                            else ""
+                        )
+                    ),
+                )
+            )
+    return diagnostics
 
 
 # --- manifest access -------------------------------------------------------
@@ -171,7 +733,7 @@ def _relative(root: Path, given: str) -> tuple[str, Diagnostic | None]:
                 "PIN.PATH",
                 "error",
                 subject=given,
-                hint="a pin member must live inside the repository root",
+                hint="a pin member must live inside the dataset root",
             )
     return path.as_posix(), None
 
@@ -341,16 +903,26 @@ def add(
     complete: bool | None = None,
     replicated: bool = False,
     verified: bool = False,
+    dataset: str = "",
+    data_root: str | Path | None = None,
 ) -> list[Diagnostic]:
     """Record one pin in ``RESEARCH.toml``; return diagnostics, never raise.
 
-    ``paths`` are the pin's members, relative to ``root``: one path is a
-    single-file pin, two or more make a collection whose digest is
-    :func:`julian.hashing.collection_digest` over the sorted members and whose
-    ``bytes`` is their summed size. ``format_archive`` and ``format_working`` are
-    the two format members: both are hashed and recorded as ``formats``, or
-    neither is (``PIN.FORMAT`` for one alone, so a supplied digest cannot be
-    silently dropped).
+    ``paths`` are the pin's members, relative to the pin's **dataset root**
+    (S16): the study repository for the implicit ``self`` dataset, a resolved
+    dataset checkout otherwise. One path is a single-file pin, two or more make
+    a collection whose digest is :func:`julian.hashing.collection_digest` over
+    the sorted members and whose ``bytes`` is their summed size.
+    ``format_archive`` and ``format_working`` are the two format members: both
+    are hashed and recorded as ``formats``, or neither is (``PIN.FORMAT`` for
+    one alone, so a supplied digest cannot be silently dropped).
+
+    ``dataset`` names a declared ``[[dataset]]`` id; empty (or ``self``) means
+    the implicit self dataset. A pin on a declared dataset records no ``remote``
+    — the remote derives from the dataset's identity and the pin's path, so
+    ``DS.REMOTE_DERIVED`` refuses the pair. An undeclared id is ``DS.UNKNOWN``
+    and an id with no local checkout is ``PIN.LOCAL_ABSENT``; ``data_root``
+    overrides resolution for this call and never falls through (S17).
 
     ``parents`` must name pins already in this manifest; a missing parent is
     ``PIN.PARENT`` and a cycle is ``PIN.CYCLE``. ``producer`` names the run that
@@ -375,12 +947,82 @@ def add(
             )
         ]
 
+    ident = (dataset or "").strip()
+    if ident and ident != SELF and remote:
+        return [
+            Diagnostic(
+                "DS.REMOTE_DERIVED",
+                "error",
+                subject=clean_name,
+                hint=(
+                    f"pin {clean_name!r} cannot record both --dataset {ident!r} and"
+                    " --remote; a dataset pin's remote derives from the dataset's"
+                    " identity and the pin's path"
+                ),
+            )
+        ]
+
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+
+    if ident and ident != SELF:
+        root_, _, findings = resolve(base, ident, doc=doc, data_root=data_root)
+        member_root = root_
+        if member_root is None:
+            errors = [finding for finding in findings if finding.is_error]
+            if errors:
+                return errors
+            return [
+                Diagnostic(
+                    "PIN.LOCAL_ABSENT",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r} has no local checkout, so pin"
+                        f" {clean_name!r} cannot be hashed; fetch it with"
+                        f" `julian data fetch {ident}` or record an existing one with"
+                        f" `julian data adopt {ident} <path>`"
+                    ),
+                )
+            ]
+    else:
+        member_root = base
+
+    given_paths = [str(given) for given in paths]
+    if not given_paths and ident and ident != SELF:
+        # A dataset's layout is one directory per pin (S20: data/<pin-name>/),
+        # so a dataset pin may be added without repeating its own path (S16).
+        given_paths = [f"data/{clean_name}"]
+
     members: list[str] = []
-    for given in paths:
-        relative, problem = _relative(base, str(given))
+    for given in given_paths:
+        relative, problem = _relative(member_root, str(given))
         if problem is not None:
             return [problem]
-        members.append(relative)
+        target = member_root / relative
+        if target.is_dir():
+            # A dataset pin's member is usually a directory (S16's example,
+            # S20's layout): pin every non-hidden file under it, exactly the
+            # member list `_members` reads back.
+            under = [
+                item.relative_to(member_root).as_posix()
+                for item in sorted(target.rglob("*"))
+                if item.is_file()
+                and not any(part.startswith(".") for part in item.relative_to(member_root).parts)
+            ]
+            if not under:
+                return [
+                    Diagnostic(
+                        "PIN.PATH",
+                        "error",
+                        subject=clean_name,
+                        hint=f"{relative} holds no files to pin",
+                    )
+                ]
+            members.extend(under)
+        else:
+            members.append(relative)
     members = sorted(set(members))
     if not members:
         return [
@@ -409,10 +1051,10 @@ def add(
     for label, given in (("archive", format_archive), ("working", format_working)):
         if not given:
             continue
-        relative, problem = _relative(base, given)
+        relative, problem = _relative(member_root, given)
         if problem is not None:
             return [problem]
-        digest, problems = hashing.sha256_file(base / relative)
+        digest, problems = hashing.sha256_file(member_root / relative)
         if problems:
             return problems
         formats[label] = digest
@@ -420,9 +1062,6 @@ def add(
     declared_gaps = [str(gap) for gap in gaps]
     parent_names = [str(parent) for parent in parents]
 
-    doc, problems = _load(base)
-    if doc is None:
-        return problems
     index = _index(doc)
     if clean_name in index:
         return [
@@ -437,10 +1076,10 @@ def add(
     if lineage:
         return lineage
 
-    digest, problems = _digest(base, members, collection)
+    digest, problems = _digest(member_root, members, collection)
     if problems:
         return [_named(clean_name, problem) for problem in problems]
-    total, problems = _total_bytes(base, members)
+    total, problems = _total_bytes(member_root, members)
     if problems:
         return [_named(clean_name, problem) for problem in problems]
 
@@ -459,6 +1098,8 @@ def add(
         "verified": bool(verified),
         "remote": remote,
     }
+    if ident and ident != SELF:
+        entry["dataset"] = ident
     if collection:
         entry["paths"] = members
     else:
@@ -561,6 +1202,7 @@ def _verify_local(root: Path, name: str, entry: Any) -> list[Diagnostic]:
 
     recorded = str(entry.get("sha256") or "")
     diagnostics: list[Diagnostic] = []
+    mismatched_digest = False
     if not recorded:
         diagnostics.append(
             Diagnostic(
@@ -571,14 +1213,28 @@ def _verify_local(root: Path, name: str, entry: Any) -> list[Diagnostic]:
             )
         )
     elif digest != recorded:
+        mismatched_digest = True
+        where = (
+            f"member {members[0]}"
+            if len(members) == 1
+            else f"collection ({', '.join(members)})"
+        )
         diagnostics.append(
             Diagnostic(
                 "PIN.MISMATCH",
                 "error",
                 subject=name,
-                hint=f"pin {name}: expected sha256 {recorded}, found {digest}",
+                hint=(
+                    f"pin {name}: {where} at {root}: expected sha256 {recorded},"
+                    f" found {digest}"
+                ),
             )
         )
+
+    if mismatched_digest:
+        # The digest already named the pin, the member and the root; a byte
+        # count on top of it repeats the same fact.
+        return diagnostics
 
     total, problems = _total_bytes(root, members)
     if problems:
@@ -589,7 +1245,10 @@ def _verify_local(root: Path, name: str, entry: Any) -> list[Diagnostic]:
                 "PIN.MISMATCH",
                 "error",
                 subject=name,
-                hint=f"pin {name}: recorded bytes {recorded_bytes}, found {total}",
+                hint=(
+                    f"pin {name}: members at {root}: recorded bytes"
+                    f" {recorded_bytes}, found {total}"
+                ),
             )
         )
     return diagnostics

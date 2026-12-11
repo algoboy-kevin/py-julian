@@ -33,6 +33,9 @@ VERBS = (
     "attach",
     "alias",
     "version",
+    # PRD §9's dataset group. This card implements `status` and `adopt`; the
+    # remaining subcommands (`fetch`, `init`) land with their own cards.
+    "data",
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
@@ -84,6 +87,7 @@ GROUP_SUBS = {
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
     "release": ("publish",),
+    "data": ("status", "adopt"),
 }
 
 SYNC_EXPECTED = (
@@ -206,6 +210,7 @@ IMPLEMENTED = {
     "adopt",
     "alias",
     "attach",
+    "data",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

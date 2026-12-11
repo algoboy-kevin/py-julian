@@ -30,7 +30,7 @@ HEAVY_MODULES = (
 PRD_VERBS = frozenset(
     """
     init new freeze probe pin run check doctor gate release retire reopen catalog
-    adopt attach alias version
+    adopt attach alias version data
     """.split()
 )
 

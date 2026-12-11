@@ -5,10 +5,12 @@ are fixed; the bodies arrive with their cards. Every verb that is not
 implemented exits 2 and names the kanban card that implements it, so nothing
 here can be mistaken for working software.
 
-The surface is closed: PRD §9 fixes the verbs — sixteen, plus the read-only
-``gate`` — and adding another is a PRD change, not a flag. ``sync`` is the one
-exception: it exists only to refuse, so a typo cannot be mistaken for a missing
-command. ``push``, ``pull`` and remote management have no verb at all.
+The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
+``data`` group (``status`` and ``adopt`` here; ``fetch`` and ``init`` arrive
+with later cards) and the read-only ``gate`` — and adding another is a PRD
+change, not a flag. ``sync`` is the one exception: it exists only to refuse, so
+a typo cannot be mistaken for a missing command. ``push``, ``pull`` and remote
+management have no verb at all.
 
 Rule the scaffold already obeys: importing this module must stay cheap. Do not
 import tomlkit, httpx, pyarrow or anything else at module level — the CLI is run
@@ -512,8 +514,11 @@ def _pin_report(verb: str, diagnostics) -> None:
     "--path",
     "paths",
     multiple=True,
-    required=True,
-    help="A member file relative to the repo root; repeat for a collection.",
+    required=False,
+    help=(
+        "A member file or directory relative to the pin's dataset root; repeat for a"
+        " collection. A dataset pin defaults to data/<name>."
+    ),
 )
 @click.option("--fidelity", default="", help="Cadence and sampling limits (PRD 6.6).")
 @click.option(
@@ -524,6 +529,18 @@ def _pin_report(verb: str, diagnostics) -> None:
 )
 @click.option("--producer", default="", help="Run id that produced a derived pin.")
 @click.option("--remote", default="", help="Where a copy lives; recorded, never written.")
+@click.option(
+    "--dataset",
+    "dataset",
+    default="",
+    help="Declared dataset id this pin reads from; default: the implicit self dataset.",
+)
+@click.option(
+    "--data-root",
+    "data_root",
+    default=None,
+    help="Explicit dataset root for this call; it never falls through to another root.",
+)
 @click.option(
     "--format-archive",
     default="",
@@ -541,6 +558,8 @@ def add(
     parents,
     producer: str,
     remote: str,
+    dataset: str,
+    data_root: str | None,
     format_archive: str,
     format_working: str,
 ) -> None:
@@ -558,6 +577,8 @@ def add(
         remote=remote,
         format_archive=format_archive,
         format_working=format_working,
+        dataset=dataset,
+        data_root=data_root,
     )
     _pin_report("pin add", diagnostics)
     click.echo(f"{name} recorded in RESEARCH.toml")
@@ -572,15 +593,44 @@ def add(
     show_default=True,
     help="Also re-hash the recorded remote: one read, never a write.",
 )
-def pin_verify(name: str, check_remote: bool) -> None:
+@click.option(
+    "--data-root",
+    "data_root",
+    default=None,
+    help="Explicit dataset root for this call; it never falls through to another root.",
+)
+def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
     """Verify parents and local and remote bytes (the only network read)."""
     from julian import pins
+    from julian.model import Diagnostic
 
     root = _pin_root()
-    diagnostics = pins.verify(root, name, remote=check_remote)
+    dataset_root, _, findings = pins.resolve_pin(root, name, data_root=data_root)
+    if dataset_root is None:
+        errors = [finding for finding in findings if finding.is_error]
+        if not errors:
+            errors = [
+                Diagnostic(
+                    "PIN.LOCAL_ABSENT",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r}: the dataset it reads is not on this machine, so"
+                        " its bytes cannot be hashed; run `git lfs pull`, `julian data"
+                        " fetch <dataset>` or `julian data adopt <dataset> <path>`"
+                    ),
+                )
+            ]
+        _pin_report("pin verify", errors)
+        raise SystemExit(2)
+    # A warnings-only resolution (two roots matched) is printed, never fatal.
+    for finding in findings:
+        if not finding.is_error:
+            _pin_report("pin verify", [finding])
+    diagnostics = pins.verify(root, name, remote=check_remote, dataset_root=dataset_root)
     _pin_report("pin verify", diagnostics)
     where = "local and remote digests match" if check_remote else "local digests match"
-    click.echo(f"{name} verified: {where}")
+    click.echo(f"{name} verified: {where} at {dataset_root}")
 
 
 @pin.command()
@@ -594,6 +644,288 @@ def gaps(name: str) -> None:
     _pin_report("pin gaps", diagnostics)
     if not diagnostics:
         click.echo(f"{name}: complete, present and verified")
+
+
+# --- data: where a dataset lives on this machine (S17), never a fetch ------
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def data(ctx: click.Context) -> None:
+    """Report where each dataset resolves, or adopt a local checkout.
+
+    Everything here is offline and read-only: adoption is resolution, not
+    materialisation, so a machine that will never fetch can still check a study
+    against an existing checkout (S17).
+    """
+    if ctx.invoked_subcommand is None:
+        click.echo("data: a subcommand is required: status, adopt", err=True)
+        raise SystemExit(2)
+
+
+def _pin_state(diagnostics) -> str:
+    """One word for a pin's local bytes, from the diagnostics it produced."""
+    codes = {diagnostic.code for diagnostic in diagnostics}
+    if "PIN.LFS_POINTER" in codes:
+        return "a git-lfs pointer (bytes not fetched)"
+    if "PIN.MISMATCH" in codes:
+        return "mismatch"
+    if "PIN.MISSING" in codes or "PIN.UNREADABLE" in codes:
+        return "missing"
+    if "PIN.UNVERIFIABLE" in codes:
+        return "unverifiable"
+    return "present"
+
+
+def _self_revision(base) -> str:
+    """The commit the study runs at, for the implicit ``self`` dataset (S16).
+
+    A local git read: no socket and no credential. A repository with no commit
+    yet, or no git binary, reports no revision rather than inventing one.
+    """
+    from julian import gitops
+
+    try:
+        return gitops.head_rev(base)
+    except Exception:  # git missing or unrunnable: unrecorded, never a crash
+        return ""
+
+
+def _dataset_report(root, dataset_id: str | None, data_root: str | None):
+    """The per-dataset rows ``data status`` prints and serialises (S17/S19).
+
+    Returns ``(rows, diagnostics)``; ``rows`` is one mapping per dataset with
+    its identity, revision, the root that won (or absent), the bytes present
+    against the bytes recorded, one state per pin, and the next command.
+    """
+    from pathlib import Path
+
+    from julian import manifest, pins
+    from julian.model import Diagnostic
+
+    base = Path(root).resolve()
+    document, problems = manifest.load(base / "RESEARCH.toml")
+    if document is None:
+        return None, problems
+    declared = pins.declaration_index(document)
+    if dataset_id and dataset_id != pins.SELF and dataset_id not in declared:
+        return None, [
+            Diagnostic(
+                "DS.UNKNOWN",
+                "error",
+                subject=dataset_id,
+                hint=(
+                    f"no [[dataset]] entry with id {dataset_id!r} in RESEARCH.toml; "
+                    + pins.declaration_hint(dataset_id)
+                ),
+            )
+        ]
+    wanted = [dataset_id] if dataset_id else [pins.SELF, *declared]
+    entries = [
+        entry for entry in (document.get("data", []) or []) if hasattr(entry, "get")
+    ]
+
+    rows: list[dict] = []
+    diagnostics: list[Diagnostic] = []
+    for ident in wanted:
+        if not ident:
+            continue
+        if ident == pins.SELF:
+            repo, revision, role, visibility = (
+                "this repository",
+                _self_revision(base),
+                "captured",
+                "",
+            )
+            dataset_root, kind, findings = base, pins.SELF, []
+        else:
+            entry = declared[ident]
+            repo = str(entry.get("repo") or "")
+            revision = str(entry.get("revision") or "")
+            role = str(entry.get("role") or "")
+            visibility = str(entry.get("visibility") or "")
+            dataset_root, kind, findings = pins.resolve(
+                base, ident, doc=document, data_root=data_root
+            )
+        diagnostics.extend(findings)
+
+        recorded_total = 0
+        present_total = 0
+        pin_rows: list[dict] = []
+        pin_diagnostics: list = []
+        for pin_entry in entries:
+            if pins.dataset_of(pin_entry) != ident:
+                continue
+            name = str(pin_entry.get("name") or "")
+            try:
+                recorded_total += int(pin_entry.get("bytes") or 0)
+            except (TypeError, ValueError):
+                pass
+            if dataset_root is None:
+                state = "not checked (dataset absent)"
+                pin_diagnostics.append(
+                    Diagnostic(
+                        "PIN.LOCAL_ABSENT",
+                        "warn",
+                        subject=name,
+                        hint=(
+                            f"pin {name!r} reads dataset {ident!r}, which is not on this"
+                            " machine, so it was not re-hashed"
+                        ),
+                    )
+                )
+            else:
+                problems_here = pins.verify(
+                    base, name, remote=False, dataset_root=dataset_root
+                )
+                pin_diagnostics.extend(problems_here)
+                state = _pin_state(problems_here)
+                for member in pins._members(dataset_root, pin_entry):
+                    try:
+                        present_total += (dataset_root / member).stat().st_size
+                    except OSError:
+                        pass
+            pin_rows.append({"name": name, "dataset": ident, "state": state})
+        diagnostics.extend(pin_diagnostics)
+
+        failed = any(
+            diagnostic.is_error for diagnostic in [*findings, *pin_diagnostics]
+        )
+        if dataset_root is None:
+            next_command = f"julian data fetch {ident}"
+        elif failed:
+            next_command = (
+                f"julian pin verify {pin_rows[0]['name']}"
+                if pin_rows
+                else f"julian data fetch {ident}"
+            )
+        else:
+            next_command = ""
+        rows.append(
+            {
+                "id": ident,
+                "repo": repo,
+                "revision": revision,
+                "role": role,
+                "visibility": visibility,
+                "root": "" if dataset_root is None else dataset_root.as_posix(),
+                "kind": kind,
+                "bytes": {"present": present_total, "recorded": recorded_total},
+                "pins": pin_rows,
+                "next": next_command,
+            }
+        )
+    return rows, diagnostics
+
+
+@data.command(name="status")
+@click.option(
+    "--dataset",
+    "dataset_id",
+    default=None,
+    help="Report one declared dataset instead of every dataset.",
+)
+@click.option(
+    "--data-root",
+    "data_root",
+    default=None,
+    help="Explicit dataset root for this call; it never falls through to another root.",
+)
+@click.option("--json", "as_json", is_flag=True, default=False, help="Machine-readable output.")
+def data_status(dataset_id: str | None, data_root: str | None, as_json: bool) -> None:
+    """Print where every dataset resolves on this machine; offline and read-only.
+
+    An absent dataset is a warning and exits 0, naming the ``data fetch``
+    command; a member missing from a present dataset, or a digest mismatch, is
+    an error and exits 2 (S17).
+    """
+    import json
+
+    root = _claims_root("data status")
+    rows, diagnostics = _dataset_report(root, dataset_id, data_root)
+    if rows is None:
+        _print_diagnostics(diagnostics)
+        raise SystemExit(2)
+    if as_json:
+        payload = _diagnostics_payload(diagnostics, datasets=rows)
+        click.echo(json.dumps(payload, sort_keys=True))
+        raise SystemExit(0 if payload["ok"] else 2)
+    for row in rows:
+        header = (
+            f"{row['id']}  {row['repo'] or 'unrecorded identity'}  "
+            f"revision {row['revision'] or 'unrecorded'}  role {row['role'] or 'unrecorded'}"
+        )
+        if row["visibility"]:
+            header += f"  {row['visibility']}"
+        click.echo(header)
+        click.echo(
+            "  root: absent"
+            if not row["root"]
+            else f"  root: {row['root']} ({row['kind']})"
+        )
+        click.echo(
+            f"  bytes: {row['bytes']['present']} present of"
+            f" {row['bytes']['recorded']} recorded"
+        )
+        for pin_row in row["pins"]:
+            click.echo(f"  pin {pin_row['name']}: {pin_row['state']}")
+        if row["next"]:
+            click.echo(f"  next: {row['next']}")
+    failed = _print_diagnostics(diagnostics)
+    if failed:
+        raise SystemExit(2)
+
+
+@data.command(name="adopt")
+@click.argument("dataset_id", required=False)
+@click.argument("path", required=False)
+@click.option(
+    "--forget",
+    "forget_id",
+    default=None,
+    metavar="ID",
+    help="Remove the machine-local mapping for this dataset id.",
+)
+def data_adopt(dataset_id: str | None, path: str | None, forget_id: str | None) -> None:
+    """Record an existing checkout so a dataset resolves without a fetch.
+
+    It moves no bytes, writes nothing in the study manifest, and needs no
+    downloader and no token: adoption is resolution, not materialisation (S17).
+    """
+    from pathlib import Path
+
+    from julian import pins
+    from julian.model import Diagnostic
+
+    root = _claims_root("data adopt")
+
+    def refuse(code: str, subject: str, hint: str) -> None:
+        _print_diagnostics([Diagnostic(code, "error", subject=subject, hint=hint)])
+        raise SystemExit(2)
+
+    if forget_id:
+        if dataset_id or path:
+            refuse(
+                "DS.ADOPT",
+                forget_id,
+                "`julian data adopt --forget <id>` takes no path",
+            )
+        diagnostics = pins.forget(root, forget_id)
+        if _print_diagnostics(diagnostics):
+            raise SystemExit(2)
+        click.echo(f"{forget_id}: adoption forgotten")
+        return
+
+    if not dataset_id or not path:
+        refuse(
+            "DS.ADOPT",
+            "data adopt",
+            "usage: julian data adopt <id> <path> | --forget <id>",
+        )
+    diagnostics = pins.adopt(root, dataset_id or "", path or "")
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(f"{dataset_id} adopted at {(Path(path or '').expanduser().resolve())}")
 
 
 #: The run classes a manifest may declare (PRD §6.3). Mirrors ``julian.model``;
@@ -818,6 +1150,21 @@ def record(run_dir: str | None) -> None:
                 )
             ]
         )
+        raise SystemExit(2)
+
+    # A run consumes pins; a pin whose dataset is not on this machine means the
+    # run cannot be indexed as evidence here. ``run`` is an error verb for an
+    # absent dataset (S17), unlike ``check`` which merely warns.
+    from julian import pins as pin_module
+
+    consumed = run_document.get("pins") or []
+    if isinstance(consumed, str):
+        consumed = [consumed]
+    absent = pin_module.local_absence(
+        root, document, [str(name) for name in consumed]
+    )
+    if absent:
+        _print_diagnostics(absent)
         raise SystemExit(2)
 
     entry = _mirror_entry(run_document, run_id)
@@ -1094,19 +1441,30 @@ def _diagnostics_payload(diagnostics, **extra) -> dict:
 def check(as_json: bool) -> None:
     """Fail closed: the manifest, its pins and its runs are internally consistent.
 
-    Exit 0 clean or warnings only, 2 on any error.
+    Exit 0 clean or warnings only, 2 on any error. Reports how many pins were
+    not re-hashed because their dataset is absent, so a green run over zero
+    bytes is visible (S17).
     """
     import json
 
     from julian import validate
 
     root = _claims_root("check")
-    diagnostics = validate.check(root)
+    diagnostics, facts = validate.check_report(root)
+    not_rehashed = list(facts.not_rehashed) if facts is not None else []
     if as_json:
-        payload = _diagnostics_payload(diagnostics)
+        payload = _diagnostics_payload(
+            diagnostics,
+            not_rehashed={"count": len(not_rehashed), "pins": not_rehashed},
+        )
         click.echo(json.dumps(payload, sort_keys=True))
         raise SystemExit(0 if payload["ok"] else 2)
     failed = _print_diagnostics(diagnostics)
+    if not_rehashed:
+        click.echo(
+            f"check: {len(not_rehashed)} pin(s) not re-hashed because their dataset is"
+            f" absent: {', '.join(not_rehashed)}"
+        )
     if failed:
         raise SystemExit(2)
 
