@@ -1,6 +1,6 @@
 [project]
 name = "py-julian"
-version = "0.1.0"
+version = "0.2.0"
 description = "Per-repository research theses with enforced structure: scaffold, check, catalogue. A david-style CLI for research repos."
 readme = "README.md"
 requires-python = ">=3.11"
