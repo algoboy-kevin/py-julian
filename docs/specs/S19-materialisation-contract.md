@@ -15,11 +15,13 @@ body: ""
 ```
 julian data status [--dataset <id>] [--json]
 julian data fetch [<id>...] [--all] [--dry-run] [--yes] [--into <dir>]
-julian data adopt <id> <path> | --forget <id>
 ```
 
+`data adopt` is not here: adoption is resolution, and it lives in S17, so a machine that never
+fetches can still point julian at a checkout.
+
 `data status` is offline and read-only. `data fetch` is the only verb in the product that moves
-bytes. `data adopt` records a machine-local mapping and moves nothing.
+bytes.
 
 ## Modes
 

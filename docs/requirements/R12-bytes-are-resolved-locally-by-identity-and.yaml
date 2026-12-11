@@ -45,6 +45,13 @@ criteria:
       pins were not re-hashed because the bytes are absent.
     state: not_run
     evidence_level: none
+  - id: R12.6
+    text: >-
+      Given a dataset checkout that is present locally, when a pin is verified without asking a
+      remote, then every pinned member is hashed at the resolved root, a mismatch names the
+      member and the root, and no network call is made and no credential is read.
+    state: not_run
+    evidence_level: none
 body: |
   Resolution order: an explicit --data-root wins and fails hard; then the data home
   ($JULIAN_DATA_HOME/datasets/<owner>/<name>/<commit>/); then a sibling checkout ../<name>/.

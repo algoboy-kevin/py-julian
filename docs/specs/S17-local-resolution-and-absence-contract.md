@@ -40,6 +40,18 @@ resolved commit is recorded, not the label: a cache keyed by `main` goes stale s
 `check` reports the count of pins that were not re-hashed because their dataset is absent, so a
 green run over zero bytes is visible. Every resolution names the root that won.
 
+## Local verification is the primary path
+
+`pin verify` with no `--remote` hashes the pinned members at the resolved root and touches
+neither the network nor a credential. That is what makes a dataset repository usable as a local
+checkout: a reviewer who cloned it, a sibling working copy and the materialised cache all prove
+the same way, because the **digest is the authority and the directory name is not**.
+
+`julian data adopt <id> <path>` (and `--forget <id>`) records a machine-local mapping so a
+checkout outside the three standard roots is still resolvable. It moves no bytes, writes nothing
+in the study manifest, and needs no downloader and no token: adoption is resolution, not
+materialisation, and it therefore works on a machine that will never fetch.
+
 ## Composition
 
 Resolution is one function returning `(root, kind, findings)`, where kind is `data-root`,
