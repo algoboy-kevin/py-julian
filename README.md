@@ -3,10 +3,11 @@
 One thesis, one repository. `julian` creates a research repository's structure, verifies that
 what it claims is still true, and keeps a catalogue across every research repo you own.
 
-**Status: `0.1.0` is released; `0.2.0` (dataset separation) is merged on `development` and not yet
-cut.** `0.2.0` adds the dataset model: a study declares the repositories it reads from, verifies a
+**Status: `0.2.0` — dataset separation.** A study declares the repositories it reads from, verifies a
 recorded remote at its commit, fetches bytes into a data root on consent, and scaffolds the dataset
-repository itself. The complete product design is
+repository itself. Known issues at cut: no verb writes a `[[dataset]]` declaration yet (#48), `data
+adopt` accepts any directory (#49), and R16.5 (refuted-probe transitivity over derived datasets) is
+deferred — see [`CHANGELOG.md`](CHANGELOG.md). The complete product design is
 [`docs/supporting/DOC1-py-julian-prd.md`](docs/supporting/DOC1-py-julian-prd.md) (PRD v2), written
 after the product consultation in
 [`notes/consultation-antigravity-neon.md`](notes/consultation-antigravity-neon.md).

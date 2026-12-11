@@ -41,7 +41,71 @@ all other markdown lives under `notes/`, and `init` refuses a tree holding `.dav
 - `notes/` is non-authoritative by design: findings there may report numbers, and nothing there is
   stage-checked. Only the root `README.md` is bound.
 
-## Unreleased
+## 0.2.0 — 2026-12-11
+
+Dataset separation: a study declares the repositories it reads from, verifies a recorded remote at
+its commit, and only `data fetch` moves bytes. First tagged release.
+
+### Features
+
+- **F16 / R11 / S16 — datasets declared by identity.** `RESEARCH.toml` gains `[[dataset]]` (`id`,
+  `repo`, `role`, `revision`, `visibility`) and every pin resolves against exactly one of them; the
+  study itself is the implicit `self` dataset, so nothing has to be rewritten to upgrade. `DS.*`
+  findings name the pin and the id.
+- **F17 / R12 / S17 — local resolution and the absence severity model.** Bytes resolve by identity
+  (adoption → data home → sibling), never by an absolute path in the manifest. `PIN.LOCAL_ABSENT` is
+  a warning under `check`/`doctor`/`data status` and an error where a run needs the bytes;
+  `DS.MULTIPLE_ROOTS` names the root that won.
+- **F18 / R13 / S18 — remote verification and the verified write-back.** `pin verify --remote` reads
+  the remote **at the recorded revision** — one read for a single file, a member listing for a
+  collection — and writes `replicated` + `verified` through the atomic dump only on a match. A
+  mismatch, `401`/`403`/`404`, a served LFS pointer or absent local bytes write nothing. The token is
+  header-only, dropped on a cross-host redirect and never in a hint.
+- **F19 / R14 / S19 — explicit, pull-only materialisation.** `data fetch` is the only verb in the
+  product that moves bytes: offline preflight with a disk guard, consent (standing grant / `--yes` /
+  interactive `[y/N]`), one downloader run into `.partial-<pid>-<rand>/`, digests verified there,
+  atomic landing, read-only bytes, and a mismatch leaves the staging directory named rather than
+  deleted. The study tree is byte-identical afterwards.
+- **F20 / R15 / S20 — the dataset repository scaffold.** `data init` renders the dataset card with
+  one config per pin, `.gitattributes` for the suffixes the pins actually record,
+  `data/<pin>/MANIFEST.json` pre-filled from the study, and `COLUMNS.md` — text only, no remote, no
+  git, no network. `--refresh` re-renders julian's files at a re-pointed revision and never touches
+  `COLUMNS.md` or a member.
+- **F21 / R16 / S21 (in progress) — derived datasets.** `role = "derived"` carries `derived_from` +
+  `producer`, gated by `DS.PRODUCER` / `DS.PROVENANCE` / `DS.CYCLE`; invalidation rides the existing
+  parent walk and names the consuming run (`CASCADE.PIN_RUN`).
+
+### Fixes
+
+- `f910d44` — the rendered dataset card never closed its metadata block, so the Hub read no card at
+  all (`cardData: null`); the licence placeholder was also rejected by the Hub. Found by dogfooding
+  on a real private dataset; the card is now closed, `license_name` is a valid slug, and
+  `size_categories` is omitted rather than emitted with an invalid value.
+- `72da34a` — `data init --refresh`, closing the stale-revision defect (#50).
+
+### In scope, not yet landed
+
+- **R16.5 — refuted-probe transitivity.** A refuted probe on a parent pin does not yet block a run
+  that consumed a *derived* pin; making it transitive changes rule 5 for every study. Card
+  `t_053b0f17`, issue-tracked separately.
+
+### Known issues at cut
+
+- **#48 — no verb writes a `[[dataset]]` declaration.** The declaration is hand-edited today. Filed,
+  not in this release.
+- **#49 — `data adopt` accepts any directory.** A wrong root surfaces as `PIN.LOCAL_ABSENT` on the
+  next verification rather than at adoption. Filed, not in this release.
+- **R16.5 deferred** (above): `F21` therefore stays `in_progress`, not `shipped`.
+- **The 0.1.0 release was never tagged.** `v0.2.0` is the first tag in this repository; the 0.1.0
+  entry below is the historical record, not a tag.
+
+### Gates
+
+`uv run pytest` 628 passed / 3 skipped · `david validate` 60 files, 0 problems · `david check`
+0 errors, 0 warnings · `david gate --phase 0.2.0` reports one finding (R16.5, deferred above) ·
+`pytest` + `david acceptance` green on the `development → main` release PR.
+
+### The engine since 0.1.0
 
 **PRD v3 — the complete product design after the second consultation and the case matrix.**
 
