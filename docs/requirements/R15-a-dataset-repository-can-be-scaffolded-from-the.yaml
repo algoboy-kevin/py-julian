@@ -23,8 +23,9 @@ criteria:
     evidence_level: unit
   - id: R15.2
     text: >-
-      Given a target file that already exists, nothing is written: the refusal is the whole run,
-      with no partial write.
+      Given a plain run (no --refresh) into a target file that already exists, nothing is written:
+      the refusal is the whole run, with no partial write; a --refresh rewrites only the files
+      julian generated and still refuses a path outside them.
     state: passed
     evidence: '"assert not (out / "data").exists()" -- tests/test_data_init.py:273'
     evidence_level: unit
@@ -48,6 +49,15 @@ criteria:
       and no network call was made.
     state: passed
     evidence: '"assert _snapshot(study) == before" -- tests/test_data_init.py:206'
+    evidence_level: unit
+  - id: R15.6
+    text: >-
+      Given a scaffold whose dataset revision the study has since re-pointed, when data init
+      --refresh is given that directory, then every generated file states the new revision, the
+      operator's files stay byte-identical, and the rendered bytes equal a fresh init on the same
+      manifest.
+    state: passed
+    evidence: '"def test_a_refresh_follows_the_re_pointed_revision_and_keeps_operator_bytes(" -- tests/test_data_init.py:537'
     evidence_level: unit
 body: |
   The scaffold is a pure function from the study manifest to a path-to-text mapping, tested
