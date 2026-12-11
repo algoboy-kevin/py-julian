@@ -1010,6 +1010,25 @@ DATASET_SOURCE_OF_TRUTH = (
     "a template rendered by `julian data init`, and a change belongs in the study"
 )
 
+#: The comment every rendered dataset card carries, right under the metadata
+#: block. `data init --refresh` recognises the directory it rendered by this
+#: line, so a refresh never mistakes an operator's own README.md for a
+#: scaffold; the sentence also tells the operator that the prose is julian's
+#: and belongs in the study. An HTML comment, so the Hub renders no trace of it.
+DATASET_CARD_MARKER = (
+    "<!-- julian data init: generated file; it is re-rendered with "
+    "`julian data init --refresh`, so change the study, never this prose -->"
+)
+
+#: The only paths beside ``data/<pin>/MANIFEST.json`` a refresh may rewrite.
+#: ``COLUMNS.md`` is the operator's column dictionary and a member under
+#: ``data/`` is a byte file: neither is ever julian's to overwrite (S20).
+REFRESH_FILES = (".gitattributes", "README.md")
+
+#: Rendered files that belong to the operator once written: ``--refresh``
+#: skips them instead of re-rendering, and no flag ever overwrites them.
+OPERATOR_FILES = ("COLUMNS.md",)
+
 #: Compression suffixes stack onto the extension before them: a member named
 #: ``bars.jsonl.gz`` has one member suffix (``.jsonl.gz``), not two formats.
 _COMPOUND_SUFFIXES = frozenset({".gz", ".bz2", ".xz", ".zst", ".zip"})
@@ -1142,6 +1161,43 @@ def _data_files(directory: str, members: Iterable[str]) -> list[str]:
     return [f"{directory}/**"]
 
 
+def is_pin_manifest(path: str) -> bool:
+    """True for the ``data/<pin>/MANIFEST.json`` path julian renders for a pin.
+
+    One path component for the pin, so ``data/a/b/MANIFEST.json`` is not a
+    render: a pin name is one directory name (``data_directory`` refuses more).
+    """
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == "data" and parts[2] == "MANIFEST.json"
+
+
+def refresh_files(files: Mapping[str, str]) -> dict[str, str]:
+    """The part of a render a ``--refresh`` rewrites, and what it refuses to.
+
+    A refresh re-renders only julian's own files — the dataset card, the LFS
+    declarations and one ``MANIFEST.json`` per pin the study records now.
+    ``COLUMNS.md`` is in the render but is the operator's column dictionary, so
+    a refresh skips it; anything else that is neither generated-and-refreshable
+    nor known to be the operator's is a refusal rather than a file to overwrite
+    (S20: the write set is exactly ``README.md``, ``.gitattributes`` and
+    ``data/<pin>/MANIFEST.json``).
+    """
+    writes: dict[str, str] = {}
+    for path, text in files.items():
+        if path in REFRESH_FILES or is_pin_manifest(path):
+            writes[path] = text
+        elif path in OPERATOR_FILES:
+            continue
+        else:
+            raise ScaffoldError(
+                f"refusing to refresh {path!r}: a refresh rewrites only"
+                f" {', '.join(sorted(REFRESH_FILES))} and data/<pin>/MANIFEST.json;"
+                f" the operator owns {', '.join(OPERATOR_FILES)} and every"
+                " member under data/"
+            )
+    return writes
+
+
 def study_tags(document: Any) -> list[str]:
     """Every string the study's ``[tags]`` table records (``attach``'s values)."""
     table = document.get("tags") if hasattr(document, "get") else None
@@ -1198,6 +1254,8 @@ def dataset_card_text(
         for pin in pins
     )
     body = f"""
+{DATASET_CARD_MARKER}
+
 # {title} — dataset `{dataset_id}`
 
 This repository holds the bytes the study `{slug}` pins for dataset `{dataset_id}` (`{repo}`

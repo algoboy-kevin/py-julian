@@ -992,6 +992,46 @@ def data_fetch(dataset_ids, every: bool, dry_run: bool, yes: bool, into: str | N
         raise SystemExit(2)
 
 
+def _rendered_scaffold(resolved, dataset_id: str) -> bool:
+    """Whether ``resolved`` already holds a scaffold julian rendered for this dataset.
+
+    A refresh must not mistake an operator's own ``README.md`` for a scaffold,
+    so it recognises only julian's marks: the card's generated-file comment, or
+    a ``data/<pin>/MANIFEST.json`` whose ``source_of_truth`` header is the one
+    this renderer writes. A file merely being present is not evidence, and the
+    mark has to name this dataset — a scaffold rendered for another dataset is
+    not one a refresh may re-render.
+    """
+    import json
+
+    from julian import templates
+
+    card = resolved / "README.md"
+    try:
+        if card.is_file():
+            card_text = card.read_text(encoding="utf-8")
+            if (
+                templates.DATASET_CARD_MARKER in card_text
+                and f"dataset `{dataset_id}`" in card_text
+            ):
+                return True
+    except OSError:  # unreadable is not recognised: a refresh writes nothing blind
+        pass
+    for manifest_path in sorted(resolved.glob("data/*/MANIFEST.json")):
+        try:
+            payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if (
+            payload.get("source_of_truth") == templates.DATASET_SOURCE_OF_TRUTH
+            and payload.get("dataset") == dataset_id
+        ):
+            return True
+    return False
+
+
 @data.command(name="init")
 @click.option(
     "--dataset",
@@ -1013,7 +1053,14 @@ def data_fetch(dataset_ids, every: bool, dry_run: bool, yes: bool, into: str | N
     default=False,
     help="Print the files that would be written; write nothing and run no git.",
 )
-def data_init(dataset_id: str, target: str, dry_run: bool) -> None:
+@click.option(
+    "--refresh",
+    "refresh",
+    is_flag=True,
+    default=False,
+    help="Re-render only julian's files in an existing scaffold, at the revision the study records now.",
+)
+def data_init(dataset_id: str, target: str, dry_run: bool, refresh: bool) -> None:
     """Render a dataset repository skeleton from the study's pins; text only (S20).
 
     Writes the dataset card, `.gitattributes`, one `data/<pin>/` directory per
@@ -1022,11 +1069,19 @@ def data_init(dataset_id: str, target: str, dry_run: bool) -> None:
     `--dir` is inside the study tree, when the dataset is not declared, and when
     `--dir` does not exist. It creates no remote, runs no git and makes no
     network call: `git lfs install` is printed as a next step.
+
+    `--refresh` re-renders only what julian generated in an existing scaffold —
+    `README.md`, `.gitattributes` and each `data/<pin>/MANIFEST.json` — at the
+    revision the study records now, so a card and its manifests follow a
+    re-pointed dataset revision. `COLUMNS.md` and every member file are never
+    written, and a pin the study records with no directory under `data/` is a
+    refusal rather than a half-scaffold.
     """
     from pathlib import Path
 
     from julian import manifest, templates
 
+    dataset_id = dataset_id.strip()
     root = _claims_root("data init")
 
     def refuse(hint: str) -> None:
@@ -1058,6 +1113,60 @@ def data_init(dataset_id: str, target: str, dry_run: bool) -> None:
             f"--dir {resolved} is inside the study tree {study}: a dataset "
             "repository is a separate repository, and the study tree is untouched"
         )
+
+    if refresh:
+        if not _rendered_scaffold(resolved, dataset_id):
+            refuse(
+                f"--dir {resolved} is not an existing julian scaffold for dataset"
+                f" {dataset_id!r}: no rendered README.md and no"
+                " data/<pin>/MANIFEST.json from a previous `julian data init` of"
+                " this dataset is there; render into an empty directory first"
+            )
+        try:
+            writes = templates.refresh_files(files)
+        except templates.ScaffoldError as exc:
+            refuse(str(exc))
+        missing = sorted(
+            {
+                relative.rsplit("/", 1)[0]
+                for relative in writes
+                if "/" in relative
+                and not (resolved / relative.rsplit("/", 1)[0]).is_dir()
+            }
+        )
+        if missing:
+            refuse(
+                "refusing the refresh: the study records pins with no directory in"
+                f" {resolved}: {', '.join(missing)}; a refresh creates no pin"
+                " directory (a half-scaffold would mirror a pin it cannot fill)"
+            )
+        if dry_run:
+            for relative in sorted(writes):
+                click.echo(relative)
+            click.echo(
+                f"dry-run: nothing written; a refresh would rewrite {len(writes)} files"
+            )
+            return
+        try:
+            for relative in sorted(writes):
+                with (resolved / relative).open(
+                    "w", encoding="utf-8", newline="\n"
+                ) as handle:
+                    handle.write(writes[relative])
+        except OSError as exc:
+            refuse(
+                f"writing {exc.filename or 'the refresh'} failed: {exc}; files "
+                "written before the failure were kept"
+            )
+        entry = templates.dataset_entries(document).get(dataset_id) or {}
+        revision = str(entry.get("revision") or "").strip()
+        where = f"at revision {revision}" if revision else "with no revision recorded"
+        click.echo(
+            f"data init --refresh: rewrote {len(writes)} files for dataset"
+            f" {dataset_id!r} into {resolved}, {where}"
+        )
+        click.echo("next: git lfs install")
+        return
 
     occupied = sorted(relative for relative in files if (resolved / relative).exists())
     if occupied:
