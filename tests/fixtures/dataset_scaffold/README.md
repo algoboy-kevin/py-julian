@@ -20,6 +20,8 @@ configs:
       - "data/marks_1m/*.zst"
 ---
 
+<!-- julian data init: generated file; it is re-rendered with `julian data init --refresh`, so change the study, never this prose -->
+
 # Queue imbalance at the touch and the next one-second mid move — dataset `raw`
 
 This repository holds the bytes the study `tape-queue` pins for dataset `raw` (`hf:gamagambogam/res-tape-queue-data`
