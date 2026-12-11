@@ -1,0 +1,21 @@
+{
+  "source_of_truth": "RESEARCH.toml in the study repository is the source of truth: this file is a template rendered by `julian data init`, and a change belongs in the study",
+  "dataset": "raw",
+  "repo": "hf:gamagambogam/res-tape-queue-data",
+  "revision": "3f9c1ab",
+  "role": "captured",
+  "pin": "raw_5d",
+  "path": "data/raw_5d/tape.parquet",
+  "collection": false,
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bytes": 4096,
+  "complete": true,
+  "gaps": [],
+  "fidelity": "0.1 s bbo snapshots over five days",
+  "formats": {
+    "working": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "members": [
+    "data/raw_5d/tape.parquet"
+  ]
+}

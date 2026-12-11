@@ -2,7 +2,7 @@
 id: F20
 title: "Dataset repository scaffold"
 layer: "data"
-state: planned
+state: shipped
 needs: ["F16"]
 optional_needs: []
 specs: ["S20"]

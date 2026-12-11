@@ -2,7 +2,7 @@
 id: F17
 title: "Local resolution and the absence severity model"
 layer: "data"
-state: planned
+state: shipped
 needs: ["F16"]
 optional_needs: []
 specs: ["S17"]

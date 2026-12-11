@@ -31,13 +31,17 @@ The rules and their codes (``subject`` is always an object id, never a path):
    pin, a local-only Finding output, or a run manifest that no longer matches
    its recorded digest.
 8. ``REVIEW.BLOCKING`` — a promotion facing an open high-severity Review.
+9. ``DS.PRODUCER`` / ``DS.PROVENANCE`` / ``DS.CYCLE`` — a derived dataset's
+   provenance (S21): a producer run that is not ``verified``, a ``derived_from``
+   edge with no source pin or one that closes a cycle, and either key on a
+   dataset whose role is not ``derived``.
 
 Cascades are reported, never enforced: ``CASCADE.PROBE_RUN``,
-``CASCADE.PROBE_FINDING``, ``CASCADE.PROBE_VERDICT``, ``CASCADE.PROBE_RELEASE``
-and ``CASCADE.PIN_DESCENDANT`` are warnings that name each object a refuted
-Probe or an invalidated parent pin reaches. The build fails on the error
-diagnostics; the cascade trace tells a reader what the append-only invalidation
-already implies.
+``CASCADE.PROBE_FINDING``, ``CASCADE.PROBE_VERDICT``, ``CASCADE.PROBE_RELEASE``,
+``CASCADE.PIN_DESCENDANT`` and ``CASCADE.PIN_RUN`` are warnings that name each
+object a refuted Probe or an invalidated parent pin reaches. The build fails on
+the error diagnostics; the cascade trace tells a reader what the append-only
+invalidation already implies.
 
 :func:`doctor` adds the doctor-only checks (unmanaged files, template drift,
 stale runs, stale handover, duplicate ids, the ``docs/`` boundary and single-copy
@@ -54,7 +58,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -69,9 +73,12 @@ __all__ = [
     "PIN_MISMATCH",
     "PIN_MISSING",
     "PIN_UNVERIFIABLE",
+    "PIN_LFS_POINTER",
+    "PIN_LOCAL_ABSENT",
     "load_facts",
     "evaluate",
     "check",
+    "check_report",
     "doctor",
     "gate",
 ]
@@ -84,6 +91,8 @@ PIN_MATCH = "match"
 PIN_MISMATCH = "mismatch"
 PIN_MISSING = "missing"
 PIN_UNVERIFIABLE = "unverifiable"
+PIN_LFS_POINTER = "lfs_pointer"
+PIN_LOCAL_ABSENT = "local_absent"
 
 #: Run classes that carry evidence and must satisfy the run rules.
 EVIDENCE_CLASSES = ("confirmatory", "verification")
@@ -127,7 +136,12 @@ CASCADE_ORDER = (
     "CASCADE.PROBE_VERDICT",
     "CASCADE.PROBE_RELEASE",
     "CASCADE.PIN_DESCENDANT",
+    "CASCADE.PIN_RUN",
 )
+
+#: Prefixes a dataset-level ``producer`` may carry. The pin-level record writes
+#: ``run:<id>`` and S21's example writes the bare id; both name the same run.
+PRODUCER_PREFIXES = ("run:",)
 
 #: Diagnostic-code prefixes each transition filters on.
 _TRANSITION_CODES: dict[str, tuple[str, ...]] = {
@@ -170,8 +184,14 @@ class Facts:
     ``probe_states`` overrides a manifest probe's state (a caller may have
     recorded a later answer). ``pin_checks`` and ``dependency_checks`` map a pin
     name / dependency subject to one of :data:`PIN_MATCH`, :data:`PIN_MISMATCH`,
-    :data:`PIN_MISSING` or :data:`PIN_UNVERIFIABLE`. ``protocols`` maps a Claim id
-    to the evaluation-protocol mapping whose digest the Claim records.
+    :data:`PIN_MISSING`, :data:`PIN_UNVERIFIABLE`, :data:`PIN_LFS_POINTER` or
+    :data:`PIN_LOCAL_ABSENT`. ``pin_datasets`` maps a pin name to the dataset it
+    names (``self`` included), ``not_rehashed`` lists the pins whose dataset is
+    absent — so a green run over zero bytes is visible (S17) — and
+    ``absent_severity`` grades ``PIN.LOCAL_ABSENT`` for the verb in force:
+    ``warn`` under ``check``/``doctor``/``data status``, ``error`` where the
+    bytes are needed. ``protocols`` maps a Claim id to the evaluation-protocol
+    mapping whose digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
     exists now (the Release records the digest it froze). ``output_durability``
@@ -194,6 +214,9 @@ class Facts:
     output_durability: Mapping[str, bool] = field(default_factory=dict)
     files: Sequence[str] = ()
     now: _dt.datetime | None = None
+    pin_datasets: Mapping[str, str] = field(default_factory=dict)
+    not_rehashed: Sequence[str] = ()
+    absent_severity: str = "warn"
 
     def entries(self, kind: str) -> list[Mapping[str, Any]]:
         """The ``[[<kind>]]`` entries of the manifest, as plain mappings."""
@@ -410,7 +433,20 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
         if not name:
             continue
         state = facts.pin_checks.get(name)
-        if state == PIN_MISMATCH:
+        if state == PIN_LFS_POINTER:
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.LFS_POINTER",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r}: a member is an unfetched git-lfs pointer, so"
+                        " the pinned bytes are not present; run `git lfs pull` or"
+                        " `julian data fetch`"
+                    ),
+                )
+            )
+        elif state == PIN_MISMATCH:
             diagnostics.append(
                 Diagnostic(
                     "PIN.MISMATCH",
@@ -435,9 +471,28 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     ),
                 )
             )
+        elif state == PIN_LOCAL_ABSENT:
+            dataset = facts.pin_datasets.get(name) or pins.SELF
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.LOCAL_ABSENT",
+                    facts.absent_severity,
+                    subject=name,
+                    hint=(
+                        f"pin {name!r} reads dataset {dataset!r}, which is not on this"
+                        f" machine, so it was not re-hashed; run `julian data fetch"
+                        f" {dataset}` or point julian at an existing checkout with"
+                        f" `julian data adopt {dataset} <path>` (S17)"
+                    ),
+                )
+            )
         remote = _text(entry.get("remote"))
         verified = _flag(entry.get("verified"))
-        if remote and not verified and state != PIN_MISMATCH:
+        if (
+            remote
+            and not verified
+            and state not in (PIN_MISMATCH, PIN_LFS_POINTER)
+        ):
             diagnostics.append(
                 Diagnostic(
                     "PIN.REMOTE_UNVERIFIABLE",
@@ -445,8 +500,8 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     subject=name,
                     hint=(
                         f"pin {name!r} records remote {remote} but its remote fingerprint"
-                        " has not been verified; run `julian pin verify` before this pin"
-                        " can gate a promotion (PRD §6.4 rule 1)"
+                        f" has not been verified; run `julian pin verify {name} --remote`"
+                        " before this pin can gate a promotion (PRD §6.4 rule 1)"
                     ),
                 )
             )
@@ -857,7 +912,7 @@ def _tier_name(rank: int) -> str:
 def _pin_verified(entry: Mapping[str, Any], facts: Facts) -> bool:
     """True when a pin's remote copy is verified and its bytes still match."""
     name = _text(entry.get("name"))
-    if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING):
+    if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING, PIN_LFS_POINTER):
         return False
     return _flag(entry.get("verified")) and bool(_text(entry.get("remote")))
 
@@ -1062,6 +1117,228 @@ def _rule_reviews(facts: Facts) -> list[Diagnostic]:
     return diagnostics
 
 
+# --- rule 9: a derived dataset's provenance (S21) ---------------------------
+
+
+def _producer_findings(
+    ident: str, producer: str, run_index: Mapping[str, Mapping[str, Any]]
+) -> list[Diagnostic]:
+    """``DS.PRODUCER`` when a derived dataset's producer is missing or not verified.
+
+    S21 rule 1: ``producer`` must name a run whose state is ``verified``;
+    anything else — no producer, an unknown run, a run in another state — is
+    ``DS.PRODUCER``, and the hint names the run it judged.
+    """
+    if not producer:
+        return [
+            Diagnostic(
+                "DS.PRODUCER",
+                "error",
+                subject=ident,
+                hint=(
+                    f"dataset {ident!r} is derived but names no producer run; record"
+                    ' the run that produced it (producer = "<run id>")'
+                ),
+            )
+        ]
+    run_id = producer
+    for prefix in PRODUCER_PREFIXES:
+        if run_id.startswith(prefix):
+            run_id = run_id[len(prefix) :].strip()
+            break
+    run = run_index.get(run_id)
+    if run is None:
+        return [
+            Diagnostic(
+                "DS.PRODUCER",
+                "error",
+                subject=ident,
+                hint=(
+                    f"dataset {ident!r} names producer run {run_id!r}, which this"
+                    " manifest does not record; a derived dataset's producer must be a"
+                    " run on the record (S21)"
+                ),
+            )
+        ]
+    state = _text(run.get("state"))
+    if state != "verified":
+        return [
+            Diagnostic(
+                "DS.PRODUCER",
+                "error",
+                subject=ident,
+                hint=(
+                    f"dataset {ident!r} names producer run {run_id!r}, whose state is"
+                    f" {state or 'unrecorded'!r}; only a verified run can produce a"
+                    " dataset (S21)"
+                ),
+            )
+        ]
+    return []
+
+
+def _provenance_label(node: tuple[str, str]) -> str:
+    """Render a provenance-graph node for a hint: pins by name, datasets prefixed."""
+    kind, name = node
+    return name if kind == "pin" else f"dataset:{name}"
+
+
+def _provenance_graph(
+    derived: Mapping[str, Sequence[str]],
+    pin_index: Mapping[str, Mapping[str, Any]],
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """The provenance edges over pins and datasets.
+
+    ``derived_from`` is a dataset -> source-pin edge; a pin of a derived dataset
+    carries a pin -> dataset edge (it was built by that dataset's derivation);
+    ``parents`` stays the pin -> pin edge the existing invalidation walk reads.
+    A pure ``parents`` cycle is ``PIN.CYCLE``'s business, so it is reported only
+    when the cycle runs through a ``derived_from`` edge.
+    """
+    adjacency: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for ident, sources in derived.items():
+        adjacency.setdefault(("dataset", ident), []).extend(
+            ("pin", source) for source in sources if source in pin_index
+        )
+    for name, entry in pin_index.items():
+        node = ("pin", name)
+        dataset = _text(entry.get("dataset")) or pins.SELF
+        if dataset in derived:
+            adjacency.setdefault(node, []).append(("dataset", dataset))
+        for parent in _ids(entry.get("parents")):
+            if parent in pin_index:
+                adjacency.setdefault(node, []).append(("pin", parent))
+    return adjacency
+
+
+def _provenance_reach(
+    start: tuple[str, str],
+    target: tuple[str, str],
+    adjacency: Mapping[tuple[str, str], Sequence[tuple[str, str]]],
+) -> list[tuple[str, str]] | None:
+    """Return the shortest path from ``start`` to ``target``, or ``None``.
+
+    Breadth-first with a visited set: a loop terminates instead of recursing,
+    and the chain a hint reports is the shortest one that closes the cycle.
+    """
+    seen = {start}
+    queue: list[list[tuple[str, str]]] = [[start]]
+    while queue:
+        path = queue.pop(0)
+        node = path[-1]
+        if node == target:
+            return path
+        for following in adjacency.get(node, ()):
+            if following in seen:
+                continue
+            seen.add(following)
+            queue.append([*path, following])
+    return None
+
+
+def _rule_dataset_provenance(facts: Facts) -> list[Diagnostic]:
+    """Rule 9 — a derived dataset's provenance, gated (S21).
+
+    A dataset with ``role = "derived"`` adds two members: ``derived_from`` (pin
+    names in this manifest) and ``producer`` (the run that produced it).
+
+    * ``producer`` must name a run whose state is ``verified``; no producer, an
+      unknown run and a run in any other state are ``DS.PRODUCER``.
+    * every ``derived_from`` name must be a pin of this manifest
+      (``DS.PROVENANCE``), and the provenance edges must not close on
+      themselves (``DS.CYCLE``); both name the offending edge.
+    * either key on a dataset whose role is not ``derived`` is ``DS.PROVENANCE``.
+
+    A pin of a derived dataset that names a parent outside it is allowed and is
+    the normal case: that pin's ``parents`` is how the existing walk carries
+    invalidation. Nothing here runs a derivation, reads a byte or writes the
+    manifest — the chain is the record, and the pin walk is the only cascade.
+    """
+    diagnostics: list[Diagnostic] = []
+    pin_index = {
+        _text(entry.get("name")): entry
+        for entry in facts.entries("data")
+        if _text(entry.get("name"))
+    }
+    run_index = _run_index(facts)
+    derived: dict[str, list[str]] = {}
+
+    for entry in facts.entries("dataset"):
+        ident = _text(entry.get("id"))
+        if not ident:
+            continue
+        role = _text(entry.get("role"))
+        sources = _ids(entry.get("derived_from"))
+        producer = _text(entry.get("producer"))
+
+        if role != "derived":
+            keys = [
+                key
+                for key, present in (
+                    ("derived_from", bool(sources)),
+                    ("producer", bool(producer)),
+                )
+                if present
+            ]
+            if keys:
+                diagnostics.append(
+                    Diagnostic(
+                        "DS.PROVENANCE",
+                        "error",
+                        subject=ident,
+                        hint=(
+                            f"dataset {ident!r} records {' and '.join(keys)} but its"
+                            f" role is {role or 'unrecorded'!r}; provenance belongs to a"
+                            " derived dataset (S21)"
+                        ),
+                    )
+                )
+            continue
+
+        derived[ident] = sources
+        diagnostics.extend(_producer_findings(ident, producer, run_index))
+        for source in sources:
+            if source in pin_index:
+                continue
+            diagnostics.append(
+                Diagnostic(
+                    "DS.PROVENANCE",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r}: derived_from names {source!r}, which is"
+                        f" not a pin in {MANIFEST_NAME}; the edge {ident} -> {source}"
+                        " has no source pin (S21)"
+                    ),
+                )
+            )
+
+    adjacency = _provenance_graph(derived, pin_index)
+    for ident, sources in derived.items():
+        for source in sources:
+            if source not in pin_index:
+                continue
+            path = _provenance_reach(("pin", source), ("dataset", ident), adjacency)
+            if path is None:
+                continue
+            chain = " -> ".join(
+                _provenance_label(node) for node in [("dataset", ident), *path]
+            )
+            diagnostics.append(
+                Diagnostic(
+                    "DS.CYCLE",
+                    "error",
+                    subject=ident,
+                    hint=(
+                        f"dataset {ident!r}: derived_from names {source!r}, which"
+                        f" closes a provenance cycle: {chain}"
+                    ),
+                )
+            )
+            break
+    return diagnostics
+
+
 # --- cascades --------------------------------------------------------------
 
 
@@ -1194,12 +1471,15 @@ def _rule_cascades(facts: Facts) -> list[Diagnostic]:
         for entry in facts.entries("data")
         if _text(entry.get("name"))
     }
+    invalidated_pins: dict[str, str] = {}
     for name in pin_index:
         if _flag(pin_index[name].get("invalidated")):
+            invalidated_pins[name] = name
             continue
         source = _invalidating_ancestor(pin_index, name)
         if source is None:
             continue
+        invalidated_pins[name] = source
         diagnostics.append(
             Diagnostic(
                 "CASCADE.PIN_DESCENDANT",
@@ -1209,6 +1489,27 @@ def _rule_cascades(facts: Facts) -> list[Diagnostic]:
                     f"pin {name!r} descends from invalidated ancestor {source!r}; it is"
                     " invalidated transitively, and the runs consuming it with it"
                     " (PRD §6.6)"
+                ),
+            )
+        )
+    for run_id, run in sorted(run_index.items()):
+        consumed = [name for name in sorted(_run_pins(run)) if name in invalidated_pins]
+        if not consumed:
+            continue
+        phrases = [
+            name
+            if invalidated_pins[name] == name
+            else f"{name} (descends from invalidated {invalidated_pins[name]!r})"
+            for name in consumed
+        ]
+        diagnostics.append(
+            Diagnostic(
+                "CASCADE.PIN_RUN",
+                "warn",
+                subject=run_id,
+                hint=(
+                    f"run {run_id} consumes {', '.join(phrases)}; the run is invalidated"
+                    " with the pins it read, append-only (PRD §6.6)"
                 ),
             )
         )
@@ -1254,6 +1555,7 @@ def evaluate(facts: Facts) -> list[Diagnostic]:
     diagnostics.extend(_rule_verdicts(facts))
     diagnostics.extend(_rule_releases(facts))
     diagnostics.extend(_rule_reviews(facts))
+    diagnostics.extend(_rule_dataset_provenance(facts))
     diagnostics.extend(_rule_cascades(facts))
     return _sorted(diagnostics)
 
@@ -1601,7 +1903,8 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
     """Load a repository into :class:`Facts`; the module's only I/O.
 
     The manifest is parsed with :mod:`julian.manifest` and shape-checked; run
-    manifests are indexed by :mod:`julian.runs`; pins are re-hashed locally and
+    manifests are indexed by :mod:`julian.runs`; pins are re-hashed locally at
+    their dataset root (the repository root for every implicit ``self`` pin) and
     dependencies compared to their recorded snapshots; the protocol bodies are
     read from ``notes/``. A missing manifest returns ``(None, diagnostics)``.
     Nothing here decides a rule: :func:`evaluate` does.
@@ -1623,15 +1926,44 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             probe_states[probe_id] = _text(entry.get("state"))
 
     pin_checks: dict[str, str] = {}
+    pin_datasets: dict[str, str] = {}
+    not_rehashed: list[str] = []
+    diagnostics.extend(pins.declaration_findings(plain))
+
+    # Resolve every declared dataset once: the root its bytes live at (S17),
+    # and that resolution's own findings. A pin with no ``dataset`` key is on
+    # the implicit ``self`` dataset and resolves to the repository root.
+    resolved: dict[str, Path | None] = {}
+    resolution_findings: dict[str, list[Diagnostic]] = {}
     for entry in _entries(plain, "data"):
         name = _text(entry.get("name"))
         if not name:
             continue
+        ident = pins.dataset_of(entry)
+        pin_datasets[name] = ident
         if not (entry.get("path") or entry.get("paths")):
             pin_checks[name] = PIN_UNVERIFIABLE
             continue
-        problems = pins.verify(base, name, remote=False)
-        if any(problem.code == "PIN.MISMATCH" for problem in problems):
+        if ident not in resolved:
+            dataset_root, _, findings = pins.resolve(base, ident, doc=plain)
+            resolved[ident] = dataset_root
+            # DS.UNKNOWN is the declaration check's finding, reported above for
+            # the pin that names it; the resolver's copy is the same fact.
+            resolution_findings[ident] = [
+                finding for finding in findings if finding.code != "DS.UNKNOWN"
+            ]
+        dataset_root = resolved[ident]
+        if dataset_root is None:
+            # No local copy of the dataset (S17): grade by verb, and record
+            # that this pin was not re-hashed so a green run over zero bytes is
+            # visible.
+            pin_checks[name] = PIN_LOCAL_ABSENT
+            not_rehashed.append(name)
+            continue
+        problems = pins.verify(base, name, remote=False, dataset_root=dataset_root)
+        if any(problem.code == "PIN.LFS_POINTER" for problem in problems):
+            pin_checks[name] = PIN_LFS_POINTER
+        elif any(problem.code == "PIN.MISMATCH" for problem in problems):
             pin_checks[name] = PIN_MISMATCH
         elif any(problem.code in ("PIN.MISSING", "PIN.UNREADABLE") for problem in problems):
             pin_checks[name] = PIN_MISSING
@@ -1639,6 +1971,9 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             pin_checks[name] = PIN_UNVERIFIABLE
         else:
             pin_checks[name] = PIN_MATCH
+
+    for ident in resolved:
+        diagnostics.extend(resolution_findings[ident])
 
     dependency_checks: dict[str, str] = {}
     for entry in _entries(plain, "requires"):
@@ -1684,20 +2019,24 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         output_durability={},
         files=_list_files(base),
         now=None,
+        pin_datasets=pin_datasets,
+        not_rehashed=tuple(not_rehashed),
     )
     return facts, diagnostics
 
 
-def check(root: str | Path) -> list[Diagnostic]:
-    """Check a repository: manifest integrity, the eight rules and the README.
+def check_report(
+    root: str | Path,
+) -> tuple[list[Diagnostic], Facts | None]:
+    """``check`` plus the facts its report needs; read-only and offline.
 
-    Read-only and offline (PRD §9). The README contract is :mod:`julian.readme`;
-    the evidence rules are :func:`evaluate`. Exit-2-worthy diagnostics are the
-    errors; warnings never fail.
+    :func:`check` returns only the diagnostics; the CLI also reports how many
+    pins were not re-hashed because their dataset is absent (S17), which needs
+    the facts back.
     """
     facts, diagnostics = load_facts(root)
     if facts is None:
-        return _sorted(diagnostics)
+        return _sorted(diagnostics), None
     diagnostics = list(diagnostics)
     diagnostics.extend(evaluate(facts))
     thesis = _text(facts.manifest.get("thesis"))
@@ -1707,7 +2046,18 @@ def check(root: str | Path) -> list[Diagnostic]:
     diagnostics.extend(readme.stage_check(facts.readme, thesis, claims, verdicts, findings))
     diagnostics.extend(readme.results_citations(facts.readme, verdicts)[1])
     diagnostics.extend(readme.abstract_rewritten(facts.readme, thesis))
-    return _sorted(diagnostics)
+    return _sorted(diagnostics), facts
+
+
+def check(root: str | Path) -> list[Diagnostic]:
+    """Check a repository: manifest integrity, the eight rules and the README.
+
+    Read-only and offline (PRD §9). The README contract is :mod:`julian.readme`;
+    the evidence rules are :func:`evaluate`. Exit-2-worthy diagnostics are the
+    errors; warnings never fail.
+    """
+    diagnostics, _ = check_report(root)
+    return diagnostics
 
 
 def gate(facts: Facts, transition: str) -> list[Diagnostic]:
@@ -1718,16 +2068,18 @@ def gate(facts: Facts, transition: str) -> list[Diagnostic]:
     performing it: ``freeze`` is blocked by a Claim rule or a blocking Review,
     ``verify`` by a run, claim, probe or finding rule, and ``release``/``retire``
     by those plus pins, verdicts, release durability and a stale Handover. Only
-    errors block; warnings are advice (PRD §5.4, §9).
+    errors block; warnings are advice (PRD §5.4, §9). ``gate`` is in the
+    promotion path, so it grades an absent dataset as an error (S17).
     """
     if transition not in TRANSITIONS:
         raise ValueError(
             f"unknown transition {transition!r}; expected one of {', '.join(TRANSITIONS)}"
         )
     prefixes = _TRANSITION_CODES[transition]
+    graded = replace(facts, absent_severity="error")
     blocking = [
         diagnostic
-        for diagnostic in evaluate(facts)
+        for diagnostic in evaluate(graded)
         if diagnostic.is_error and diagnostic.code.startswith(prefixes)
     ]
     if transition in ("release", "retire"):

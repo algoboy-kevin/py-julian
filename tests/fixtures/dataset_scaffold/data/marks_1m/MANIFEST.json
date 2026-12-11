@@ -1,0 +1,24 @@
+{
+  "source_of_truth": "RESEARCH.toml in the study repository is the source of truth: this file is a template rendered by `julian data init`, and a change belongs in the study",
+  "dataset": "raw",
+  "repo": "hf:gamagambogam/res-tape-queue-data",
+  "revision": "3f9c1ab",
+  "role": "captured",
+  "pin": "marks_1m",
+  "path": "",
+  "collection": true,
+  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "bytes": 12288,
+  "complete": true,
+  "gaps": [
+    "2026-09-14T00:00Z/2026-09-14T06:00Z vendor outage"
+  ],
+  "fidelity": "1 minute marks aggregated from raw_5d",
+  "formats": {},
+  "members": [
+    "data/marks_1m/marks.jsonl.gz",
+    "data/marks_1m/trades.jsonl.gz",
+    "data/marks_1m/marks.parquet",
+    "data/marks_1m/marks.zst"
+  ]
+}

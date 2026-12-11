@@ -759,8 +759,8 @@ def k6_julian_sync_is_a_deliberate_refusal(ws: Workspace) -> None:
 
     assert synced.exit_code == 2
     assert _stderr(synced) == (
-        "julian does not move bytes: push, pull and remote management are out of "
-        "scope (PRD 2.2)\n"
+        "julian has no sync verb: remote management is out of scope; only "
+        "`julian data fetch` moves bytes, and only into the data root (PRD 2.2)\n"
     )
     assert (ws.root / "RESEARCH.toml").read_bytes() == before
 

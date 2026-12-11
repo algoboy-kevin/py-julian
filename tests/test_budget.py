@@ -30,7 +30,7 @@ HEAVY_MODULES = (
 PRD_VERBS = frozenset(
     """
     init new freeze probe pin run check doctor gate release retire reopen catalog
-    adopt attach alias version
+    adopt attach alias version data
     """.split()
 )
 
@@ -100,3 +100,23 @@ def test_surface_is_closed() -> None:
     assert surface == PRD_VERBS
     assert set(main.commands) <= PRD_VERBS | {"sync"}
     assert "sync" in main.commands
+
+
+#: PRD §9's `data` verbs, exactly. `test_surface_is_closed` only sees the
+#: top-level commands, so the group needs its own closed set: a subcommand the
+#: PRD does not name is a PRD change too.
+PRD_DATA_VERBS = frozenset("status fetch init adopt".split())
+
+
+def test_data_subcommands_are_closed() -> None:
+    # The group surface is closed too: `julian data <anything>` would slip past
+    # `test_surface_is_closed`, which only sees top-level commands. Every PRD
+    # data verb is wired (S16-S20); adding a subcommand the PRD does not name is
+    # a PRD change and edits this test.
+    commands = getattr(main.commands["data"], "commands", None)
+    assert commands is not None, "`data` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_DATA_VERBS, (
+        f"the data group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_DATA_VERBS)}"
+    )

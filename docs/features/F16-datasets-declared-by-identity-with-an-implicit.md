@@ -2,7 +2,7 @@
 id: F16
 title: "Datasets declared by identity, with an implicit self dataset"
 layer: "data"
-state: planned
+state: shipped
 needs: ["F4"]
 optional_needs: []
 specs: ["S16"]

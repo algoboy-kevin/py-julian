@@ -2,7 +2,7 @@
 id: S19
 title: "Materialisation contract"
 summary: "data status and data fetch: consent, staging, verification, and the write perimeter."
-state: draft
+state: implemented
 requirements: ["R14"]
 needs: ["S17", "S18"]
 paths: ["src/julian/data.py", "src/julian/cli.py", "tests/"]
@@ -26,7 +26,7 @@ bytes.
 ## Modes
 
 1. `--dry-run`: print members, expected bytes, free disk and destination; no network, no write.
-2. Interactive: ask `Download <identity>@<commit> (<bytes>, <n> files) into <root>? [y/N]`.
+2. Interactive: ask `Download <repo>@<commit> (<bytes> bytes, <n> file[s]) into <destination>? [y/N]`.
 3. Non-interactive without `--yes` and without a standing consent file: exit 2 naming `--yes`.
 4. Present and matching: no network, exit 0.
 
@@ -64,8 +64,13 @@ failure path.
 |---|---|
 | `PIN.LOCAL_ABSENT` | the dataset is not on this machine (error in this verb) |
 | `PIN.MISMATCH` | fetched bytes do not match the record |
+| `PIN.MISSING` | the downloader exited 0 but a member is absent from staging |
 | `DS.CONSENT_REQUIRED` | non-interactive without consent or `--yes` |
 | `DS.FETCH_UNSUPPORTED` | the identity has no supported fetcher |
+| `DS.FETCH` | usage: neither `<id>...` nor `--all`, both at once, or a dataset with no pins |
+| `DS.FETCH_FAILED` | the downloader could not be executed or exited non-zero |
+| `DS.UNKNOWN` | no `[[dataset]]` entry with that id |
+| `DS.REVISION_UNRECORDED` | the recorded revision is not a commit, so the cache has no key |
 | `DS.DISK` | free space is less than the expected bytes |
 
 ## Composition

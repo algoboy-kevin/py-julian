@@ -30,6 +30,7 @@ from julian.hashing import (
     canonical_json,
     claim_digest,
     collection_digest,
+    collection_digest_from_lines,
     collection_line,
     collection_text,
     protocol_digest,
@@ -318,6 +319,55 @@ def test_collection_missing_member_yields_no_digest(tmp_path: pathlib.Path) -> N
     assert digest == ""
     assert [d.code for d in diagnostics] == ["PIN.MISSING"]
     assert diagnostics[0].subject == "absent"
+
+
+# --- collection digests from a listing (no files on disk) ------------------
+
+
+def _lines_for(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Build the canonical lines :func:`collection_line` would produce."""
+    lines: list[str] = []
+    for member in members:
+        target = root / member
+        digest, problems = sha256_file(target)
+        assert problems == []
+        lines.append(collection_line(member, target.stat().st_size, digest))
+    return lines
+
+
+def test_collection_digest_from_lines_matches_the_disk(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.bin").write_bytes(b"first member\n")
+    (tmp_path / "data" / "b.bin").write_bytes(b"second member, different length\n")
+    members = ["data/b.bin", "data/a.bin"]
+
+    from_disk, diagnostics = collection_digest(tmp_path, members)
+    assert diagnostics == []
+    assert collection_digest_from_lines(_lines_for(tmp_path, members)) == from_disk
+    # The same lines in any order — or repeated — are the same collection.
+    assert collection_digest_from_lines(list(reversed(_lines_for(tmp_path, members)))) == from_disk
+    assert collection_digest_from_lines(_lines_for(tmp_path, members) * 2) == from_disk
+
+
+def test_collection_digest_from_lines_uses_the_one_line_format() -> None:
+    lines = [
+        collection_line("data/x", 3, EMPTY_HEX),
+        collection_line("data/y", 4, "a" * 64),
+    ]
+    text = "".join(line + "\n" for line in sorted(lines))
+    assert collection_digest_from_lines(lines) == sha256_text(text)
+    assert collection_digest_from_lines([]) == EMPTY_HEX
+
+
+def test_collection_digest_from_lines_reproduces_the_fixture_digest() -> None:
+    """The exact hex recorded for the conformance fixture's collection."""
+    pins = {pin["name"]: pin for pin in _manifest()["data"]}
+    pin = pins["tape_raw"]
+    members = sorted(
+        str(path.relative_to(FIXTURE)) for path in (FIXTURE / "data" / "tape_raw").glob("*.csv")
+    )
+    assert collection_digest_from_lines(_lines_for(FIXTURE, members)) == TAPE_RAW
+    assert pin["sha256"] == TAPE_RAW
 
 
 # --- verification ----------------------------------------------------------

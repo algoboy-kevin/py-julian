@@ -2,7 +2,7 @@
 id: F21
 title: "Derived datasets and their provenance"
 layer: "data"
-state: planned
+state: in_progress
 needs: ["F16"]
 optional_needs: []
 specs: ["S21"]

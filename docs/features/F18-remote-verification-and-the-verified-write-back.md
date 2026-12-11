@@ -2,7 +2,7 @@
 id: F18
 title: "Remote verification and the verified write-back"
 layer: "data"
-state: planned
+state: shipped
 needs: ["F16", "F17"]
 optional_needs: []
 specs: ["S18"]

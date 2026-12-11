@@ -33,6 +33,9 @@ VERBS = (
     "attach",
     "alias",
     "version",
+    # PRD §9's dataset group: status, fetch, adopt and init are implemented
+    # (S16-S20) and tested in their own files.
+    "data",
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
@@ -84,11 +87,12 @@ GROUP_SUBS = {
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
     "release": ("publish",),
+    "data": ("status", "fetch", "adopt", "init"),
 }
 
 SYNC_EXPECTED = (
-    "julian does not move bytes: push, pull and remote management are out of "
-    "scope (PRD 2.2)"
+    "julian has no sync verb: remote management is out of scope; only "
+    "`julian data fetch` moves bytes, and only into the data root (PRD 2.2)"
 )
 
 
@@ -206,6 +210,7 @@ IMPLEMENTED = {
     "adopt",
     "alias",
     "attach",
+    "data",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

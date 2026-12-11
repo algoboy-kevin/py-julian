@@ -353,6 +353,256 @@ def test_pin_diamond_reports_each_descendant_once() -> None:
     ]
 
 
+# --- (c2) a derived dataset's provenance (S21) -----------------------------
+
+DERIVED_DATASET = {
+    "id": "panel",
+    "repo": "hf:owner/res-001-tape-queue-panel",
+    "role": "derived",
+    "revision": "r1",
+    "visibility": "public",
+}
+
+
+def _derived(manifest: dict, **keys) -> dict:
+    """Append one ``[[dataset]]`` entry carrying S21's provenance keys."""
+    entry = {**DERIVED_DATASET, **keys}
+    manifest.setdefault("dataset", []).append(entry)
+    return entry
+
+
+def _pin(manifest: dict, name: str, **keys) -> dict:
+    """Append one ``[[data]]`` pin."""
+    entry = {"name": name, **keys}
+    manifest["data"].append(entry)
+    return entry
+
+
+def _hint(diagnostics, code: str) -> str:
+    return next(diagnostic.hint for diagnostic in diagnostics if diagnostic.code == code)
+
+
+def test_a_derived_dataset_with_no_producer_is_refused() -> None:
+    """S21 rule 1: a derived dataset names the run that produced it."""
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw"])
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "DS.PRODUCER") == ["panel"]
+    assert "no producer" in _hint(diagnostics, "DS.PRODUCER")
+
+
+def test_a_draft_producer_is_refused_naming_the_run() -> None:
+    """S21 rule 1: only a verified run can produce a dataset."""
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw"], producer="R_EXP_1")
+    runs = _runs()
+    runs["R_EXP_1"]["state"] = "draft"
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest, runs=runs)))
+
+    assert _subjects(diagnostics, "DS.PRODUCER") == ["panel"]
+    hint = _hint(diagnostics, "DS.PRODUCER")
+    assert "R_EXP_1" in hint and "draft" in hint
+
+
+def test_a_producer_this_manifest_does_not_record_is_refused() -> None:
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw"], producer="run:R_GHOST")
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "DS.PRODUCER") == ["panel"]
+    assert "R_GHOST" in _hint(diagnostics, "DS.PRODUCER")
+
+
+def test_a_verified_producer_and_known_sources_are_clean() -> None:
+    """S21's shape: a derived dataset over pins this manifest holds."""
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw"], producer="R_CONF_1")
+    assert validate.evaluate(_facts(manifest=manifest)) == []
+
+
+def test_an_unknown_derived_from_names_the_edge() -> None:
+    """S21 rule 2: every derived_from name must be a pin of this manifest."""
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw", "ghost"], producer="R_CONF_1")
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "DS.PROVENANCE") == ["panel"]
+    assert "panel -> ghost" in _hint(diagnostics, "DS.PROVENANCE")
+
+
+def test_a_derived_from_that_closes_a_cycle_is_ds_cycle() -> None:
+    """A derived dataset built from its own pin has no first input."""
+    manifest = _manifest()
+    _derived(manifest, derived_from=["panel_out"], producer="R_CONF_1")
+    _pin(manifest, "panel_out", dataset="panel", parents=["tape_raw"])
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "DS.CYCLE") == ["panel"]
+    assert "panel_out" in _hint(diagnostics, "DS.CYCLE")
+    assert "dataset:panel -> panel_out -> dataset:panel" in _hint(diagnostics, "DS.CYCLE")
+
+
+def test_a_mutual_provenance_cycle_between_two_datasets_is_ds_cycle() -> None:
+    manifest = _manifest()
+    _derived(manifest, derived_from=["panel_b_out"], producer="R_CONF_1")
+    manifest["dataset"].append(
+        {
+            "id": "panel_b",
+            "repo": "hf:owner/res-001-tape-queue-panel-b",
+            "role": "derived",
+            "revision": "r1",
+            "visibility": "public",
+            "derived_from": ["panel_out"],
+            "producer": "R_CONF_1",
+        }
+    )
+    _pin(manifest, "panel_out", dataset="panel", parents=["tape_raw"])
+    _pin(manifest, "panel_b_out", dataset="panel_b", parents=["tape_raw"])
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "DS.CYCLE") == ["panel", "panel_b"]
+
+
+def test_provenance_on_a_captured_dataset_is_refused() -> None:
+    """S21 rule 3: the other roles may not carry either key."""
+    manifest = _manifest()
+    _derived(
+        manifest,
+        role="captured",
+        derived_from=["tape_raw"],
+        producer="R_CONF_1",
+    )
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "DS.PROVENANCE") == ["panel"]
+    hint = _hint(diagnostics, "DS.PROVENANCE")
+    assert "derived_from" in hint and "captured" in hint
+
+
+def test_a_producer_alone_on_a_reference_dataset_is_refused() -> None:
+    manifest = _manifest()
+    _derived(manifest, role="reference", producer="R_CONF_1")
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "DS.PROVENANCE") == ["panel"]
+    assert "producer" in _hint(diagnostics, "DS.PROVENANCE")
+
+
+def test_invalidating_a_parent_pin_reports_the_derived_pin_and_the_consuming_run() -> None:
+    """R16.3: the derived pin and the run that read it are invalidated together.
+
+    The walk is the existing ``parents`` one — the derived dataset adds no
+    second mechanism; this test only adds the run the walk has to name.
+    """
+    manifest = _manifest()
+    _derived(manifest, derived_from=["tape_raw"], producer="R_CONF_1")
+    _pin(manifest, "panel_out", dataset="panel", parents=["tape_raw"])
+    _entry(manifest, "data", "tape_raw", key="name")["invalidated"] = True
+    runs = _runs()
+    runs["R_PANEL"] = {
+        "id": "R_PANEL",
+        "class": "exploratory",
+        "state": "recorded",
+        "pins": ["panel_out"],
+    }
+
+    diagnostics = validate.evaluate(_facts(manifest=manifest, runs=runs))
+
+    assert _subjects(diagnostics, "CASCADE.PIN_DESCENDANT") == [
+        "panel_out",
+        "tape_1s",
+    ]
+    assert _subjects(diagnostics, "CASCADE.PIN_RUN") == [
+        "R_CONF_1",
+        "R_EXP_1",
+        "R_PANEL",
+        "R_VER_1",
+    ]
+    hints = {d.subject: d.hint for d in diagnostics if d.code == "CASCADE.PIN_RUN"}
+    assert "panel_out" in hints["R_PANEL"] and "tape_raw" in hints["R_PANEL"]
+    assert all(not d.is_error for d in diagnostics if d.code == "CASCADE.PIN_RUN")
+
+
+PROVENANCE_BLOCK = """
+[[dataset]]
+id           = "panel"
+repo         = "hf:owner/res-001-tape-queue-panel"
+role         = "derived"
+revision     = "r1"
+visibility   = "public"
+derived_from = ["tape_raw"]
+producer     = "{producer}"
+
+[[data]]
+name       = "panel_out"
+dataset    = "panel"
+collection = false
+sha256     = "{digest}"
+bytes      = 128
+complete   = true
+gaps       = []
+fidelity   = "derived panel output"
+replicated = false
+verified   = false
+path       = "data/panel_out/panel.csv"
+"""
+
+
+def _append(root: Path, text: str) -> None:
+    """Append a TOML fragment to the study manifest."""
+    path = root / "RESEARCH.toml"
+    current = path.read_text(encoding="utf-8")
+    path.write_text(current.rstrip("\n") + "\n" + text, encoding="utf-8", newline="\n")
+
+
+def _absent_derived_study(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, producer: str
+) -> Path:
+    """A fixture copy declaring a derived dataset that is not on this machine."""
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURE, root)
+    _append(root, PROVENANCE_BLOCK.format(producer=producer, digest="b" * 64))
+    return root
+
+
+def test_an_absent_derived_dataset_still_reports_its_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R16.4: no local bytes is PIN.LOCAL_ABSENT, and the provenance is judged.
+
+    The bytes are not needed to record or to gate the chain, so a dataset that
+    is absent on this machine still fails on a producer that is not verified.
+    """
+    root = _absent_derived_study(tmp_path, monkeypatch, producer="R_EXP_1")
+
+    diagnostics = validate.check(root)
+
+    absent = [d for d in diagnostics if d.code == "PIN.LOCAL_ABSENT"]
+    assert [d.subject for d in absent] == ["panel_out"]
+    assert all(not d.is_error for d in absent)
+    assert _subjects(diagnostics, "DS.PRODUCER") == ["panel"]
+    assert "R_EXP_1" in _hint(diagnostics, "DS.PRODUCER")
+
+
+def test_a_clean_derived_dataset_that_is_absent_checks_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R16.4's other half: absence is a warning, and valid provenance adds none."""
+    root = _absent_derived_study(tmp_path, monkeypatch, producer="R_CONF_1")
+
+    diagnostics = validate.check(root)
+
+    assert _errors(diagnostics) == []
+    assert [d.subject for d in diagnostics if d.code == "PIN.LOCAL_ABSENT"] == [
+        "panel_out"
+    ]
+    assert not [d for d in diagnostics if d.code.startswith("DS.")]
+
+
 # --- (d) deterministic ordering -------------------------------------------
 
 
@@ -484,3 +734,30 @@ def test_an_exploratory_run_without_its_manifest_is_only_a_warning(
 
     assert [d.subject for d in missing] == ["R_EXP_1"]
     assert missing[0].severity == "warn"
+
+
+# --- git-lfs pointers surface through load_facts and check -----------------
+
+
+def test_a_pointer_pin_is_never_silently_a_match(tmp_path: Path) -> None:
+    """An unfetched pointer is PIN.LFS_POINTER, not a clean re-hash."""
+    root = tmp_path / "repo"
+    shutil.copytree(FIXTURE, root)
+    member = root / "data" / "tape_1s" / "bars-1s.csv"
+    member.write_bytes(
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:" + b"0" * 64 + b"\n"
+        b"size 4096\n"
+    )
+
+    facts, problems = validate.load_facts(root)
+    assert problems == [] and facts is not None
+    assert facts.pin_checks["tape_1s"] == validate.PIN_LFS_POINTER
+
+    diagnostics = validate.check(root)
+    pointer = [d for d in diagnostics if d.code == "PIN.LFS_POINTER"]
+    assert [d.subject for d in pointer] == ["tape_1s"]
+    assert pointer[0].is_error
+    assert not any(
+        d.code == "PIN.MISMATCH" and d.subject == "tape_1s" for d in diagnostics
+    )

@@ -9,7 +9,7 @@ rationale: >-
   study that reads two datasets has no way to tell them apart.
 priority: must
 phase: "0.2.0"
-state: draft
+state: done
 features: ["F16"]
 needs: []
 blocked: false
@@ -19,26 +19,30 @@ criteria:
       Given a manifest that declares no dataset, when a pin is added, then it is recorded
       against the implicit self dataset whose root is the study repository, and the manifest
       gains no required key.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert "dataset" not in entries["self_pin"]" -- tests/test_datasets.py:549'
+    evidence_level: unit
   - id: R11.2
     text: >-
       Given a pin whose dataset names an id that no [[dataset]] entry declares, when the
       manifest is checked, then DS.UNKNOWN is reported and names both the pin and the id.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert diagnostics and diagnostics[0].subject == "ghost_pin"" -- tests/test_datasets.py:278'
+    evidence_level: unit
   - id: R11.3
     text: >-
       Given two [[dataset]] entries with the same id, when the manifest is checked, then a
       duplicate finding names the id instead of the file failing to parse.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert _codes(diagnostics) == ["DS.DUP_ID"]" -- tests/test_datasets.py:303'
+    evidence_level: unit
   - id: R11.4
     text: >-
       Given the conformance fixture RESEARCH.toml, which declares no dataset, when validate
       and check run, then both are clean and no recorded pin digest changes.
-    state: not_run
-    evidence_level: none
+    state: passed
+    evidence: '"assert [diagnostic for diagnostic in validate.check(FIXTURE) if diagnostic.is_error] == []" -- tests/test_datasets.py:932'
+    evidence_level: unit
 body: |
   Every pin resolves against one dataset. The study repository is its own implicit dataset,
   named self, whose root is the repository root, so a manifest written before this feature
