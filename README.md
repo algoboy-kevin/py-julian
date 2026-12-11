@@ -45,8 +45,19 @@ Every verb below is implemented; an unimplemented one would exit `2` naming its 
 ## Install
 
 ```bash
-uv tool install --from git+https://github.com/algoboy-kevin/py-julian julian
+uv tool install --from "git+https://github.com/algoboy-kevin/py-julian@v0.2.0" py-julian
+julian --version        # julian, version 0.2.0   (the executable is `julian`; the package is `py-julian`)
 ```
+
+Update to a newer release by naming its tag (or `@main` for the tip of `main`); `--force` replaces
+the installed build:
+
+```bash
+uv tool install --force --from "git+https://github.com/algoboy-kevin/py-julian@v0.2.0" py-julian
+```
+
+The install lands in `~/.local/bin`, which `uv` adds to your shell profile on first use — open a new
+shell (or `source` the profile) if `julian` is not found.
 
 Or from a checkout, for development:
 
