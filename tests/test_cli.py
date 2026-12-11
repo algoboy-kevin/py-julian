@@ -87,12 +87,12 @@ GROUP_SUBS = {
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
     "release": ("publish",),
-    "data": ("status", "adopt"),
+    "data": ("status", "fetch", "adopt"),
 }
 
 SYNC_EXPECTED = (
-    "julian does not move bytes: push, pull and remote management are out of "
-    "scope (PRD 2.2)"
+    "julian has no sync verb: remote management is out of scope; only "
+    "`julian data fetch` moves bytes, and only into the data root (PRD 2.2)"
 )
 
 
