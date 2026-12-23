@@ -12,10 +12,14 @@ body: ""
 
 ## Invocation
 
-`julian pin verify <name> [--remote] [--dataset <id>] [--all]`
+`julian pin verify <name> [--remote] [--dataset <id>] [--revision <sha>] [--all]`
 
 Exit `0` on a match, `2` on any finding, `2` on usage. `--remote` is the only mode that may
 write, and only on a match.
+
+`--revision <sha>` reads the remote at that revision for the call without recording it on the pin
+(S16: the dataset's revision is the pin's revision); the default stays the declared dataset revision,
+else the study HEAD. `--revision` without `--remote` is a usage error. A transient remote read (transport error, HTTP 408/429/5xx) is retried `--retries N` times (default 2) with doubling backoff; a definitive status is never retried, and an exhausted retry names the attempt count in the PIN.REMOTE_UNVERIFIABLE hint.
 
 ## The two shapes
 

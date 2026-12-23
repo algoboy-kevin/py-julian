@@ -6,8 +6,9 @@ implemented exits 2 and names the kanban card that implements it, so nothing
 here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
-``data`` group (``status``, ``fetch``, ``adopt`` and ``init``, S16-S20) and the
-read-only ``gate`` — and adding another is a PRD change, not a
+``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
+``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4), the ``claim`` group (``supersede``, ``diff``, R2.4) and
+the read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
 have no verb at all.
@@ -191,7 +192,7 @@ def _existing_file_ids(root, kind: str) -> list[str]:
     if kind == "run":
         return [p.parent.name for p in (root / "runs").glob("*/manifest.toml")]
     if kind == "release":
-        return [p.stem for p in (root / "releases").glob("r*.json")]
+        return [p.stem for p in (root / "releases").glob("*.json")]
     if kind == "doc":
         return [p.name.split("-")[0] for p in (root / "notes").glob("DOC*.md")]
     return []
@@ -204,6 +205,9 @@ def _spawn(
     name: str = "",
     run_class: str = "exploratory",
     dependency_kind: str = "release",
+    ident: str = "",
+    revision: int = 1,
+    supersedes: str = "",
 ) -> None:
     """Spawn one object with the next free id (PRD §9)."""
     from julian import manifest, templates
@@ -217,11 +221,21 @@ def _spawn(
         raise SystemExit(2)
 
     created = templates.created_today()
+    if kind == "release":
+        used = templates.used_ids(
+            manifest.array_of_tables(doc, "release"), kind
+        ) + _existing_file_ids(root, kind)
+        ident = templates.next_kind_id(kind, used)
+        click.echo(
+            f"{ident} (release): next free id;"
+            f" `julian release publish {ident}` writes the immutable artifact"
+        )
+        return
     if kind in templates.MANIFEST_KINDS:
         array_name = templates.MANIFEST_KINDS[kind]
         used = templates.used_ids(manifest.array_of_tables(doc, array_name), kind)
         # A pin is named, not numbered: `new pin --name capture` is its id.
-        ident = (
+        ident = ident or (
             name or "TODO_name"
             if kind == "pin"
             else templates.next_kind_id(kind, used)
@@ -233,6 +247,8 @@ def _spawn(
             created=created,
             name=name,
             dependency_kind=dependency_kind,
+            revision=revision,
+            supersedes=supersedes,
         )
         # Append the stub, re-parse the whole file and rewrite it through the
         # tomlkit seam, so the scaffold's comments and key order survive. A
@@ -248,7 +264,8 @@ def _spawn(
                 click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
             raise SystemExit(2)
         manifest.dump(updated, path)
-        click.echo(f"{ident} ({kind}) added to RESEARCH.toml")
+        label = f"{ident}@rev{revision}" if revision != 1 else ident
+        click.echo(f"{label} ({kind}) added to RESEARCH.toml")
         return
 
     ident = templates.next_kind_id(kind, _existing_file_ids(root, kind))
@@ -279,9 +296,38 @@ def new(ctx: click.Context) -> None:
 
 @new.command(name="claim")
 @click.option("--title", default="", help="One falsifiable sentence (the statement).")
-def new_claim(title: str) -> None:
-    """Spawn a Claim, next free id."""
-    _spawn("claim", title=title)
+@click.option(
+    "--rev",
+    "revision_ref",
+    default="",
+    help="Mint the next revision of an existing claim, e.g. C1@rev2.",
+)
+@click.option(
+    "--supersedes",
+    "supersedes_ref",
+    default="",
+    help="The revision the new one replaces, e.g. C1@rev1; derives id and number.",
+)
+def new_claim(title: str, revision_ref: str, supersedes_ref: str) -> None:
+    """Spawn a Claim, next free id, or the next revision of an existing one."""
+    if not (revision_ref or supersedes_ref):
+        _spawn("claim", title=title)
+        return
+    from julian import claims
+
+    root = _repo_root()
+    plan, diagnostics = claims.plan_revision(root, revision_ref, supersedes_ref)
+    if diagnostics or plan is None:
+        for diagnostic in diagnostics:
+            click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
+        raise SystemExit(2)
+    _spawn(
+        "claim",
+        title=title,
+        ident=plan.claim_id,
+        revision=plan.rev,
+        supersedes=plan.supersedes,
+    )
 
 
 @new.command(name="probe")
@@ -350,7 +396,7 @@ def new_review(title: str) -> None:
 
 @new.command(name="release")
 def new_release() -> None:
-    """Spawn a Release placeholder, next free id."""
+    """Mint the next free Release id; `release publish` writes the artifact."""
     _spawn("release")
 
 
@@ -417,6 +463,42 @@ def freeze(claim: str, protocol_path: str) -> None:
     diagnostics = claims.freeze(root, claim, protocol_path or None)
     _claims_report("freeze", diagnostics)
     click.echo(f"{claim} frozen")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def claim(ctx: click.Context) -> None:
+    """Inspect a Claim's revisions, or move the one it replaces to superseded."""
+    if ctx.invoked_subcommand is None:
+        click.echo("claim: a subcommand is required: diff, supersede", err=True)
+        raise SystemExit(2)
+
+
+@claim.command()
+@click.argument("claim", metavar="CLAIM@REV")
+def supersede(claim: str) -> None:
+    """Move a frozen or adjudicated revision to superseded; its anchor stays resolvable."""
+    from julian import claims
+
+    root = _claims_root("claim supersede")
+    diagnostics = claims.supersede(root, claim)
+    _claims_report("claim supersede", diagnostics)
+    click.echo(f"{claim} superseded")
+
+
+@claim.command()
+@click.argument("before", metavar="CLAIM@REV")
+@click.argument("after", metavar="CLAIM@REV")
+def diff(before: str, after: str) -> None:
+    """Show what changed between two revisions: every field and the protocol JSON."""
+    from julian import claims
+
+    root = _claims_root("claim diff")
+    change, diagnostics = claims.diff(root, before, after)
+    _claims_report("claim diff", diagnostics)
+    if change is not None:
+        for line in change.lines():
+            click.echo(line)
 
 
 @main.group(invoke_without_command=True)
@@ -553,6 +635,29 @@ def _pin_report(verb: str, diagnostics) -> None:
     default="",
     help="Working-format member; record the digest pair with --format-archive.",
 )
+@click.option(
+    "--replace",
+    "replace",
+    is_flag=True,
+    default=False,
+    help="Re-record an existing pin against the current bytes instead of refusing it.",
+)
+@click.option(
+    "--incomplete",
+    "incomplete",
+    is_flag=True,
+    default=False,
+    help="Record the pin as partial (complete = false) without naming a gap.",
+)
+@click.option(
+    "--gaps",
+    "gaps_file",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings); each record is named in the manifest and the pin is partial."
+    ),
+)
 def add(
     name: str,
     paths,
@@ -564,6 +669,9 @@ def add(
     data_root: str | None,
     format_archive: str,
     format_working: str,
+    replace: bool,
+    incomplete: bool,
+    gaps_file: str,
 ) -> None:
     """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
     from julian import pins
@@ -579,11 +687,15 @@ def add(
         remote=remote,
         format_archive=format_archive,
         format_working=format_working,
+        gaps_file=gaps_file,
+        complete=False if incomplete else None,
         dataset=dataset,
         data_root=data_root,
+        replace=replace,
     )
     _pin_report("pin add", diagnostics)
-    click.echo(f"{name} recorded in RESEARCH.toml")
+    done = "replaced" if replace else "recorded"
+    click.echo(f"{name} {done} in RESEARCH.toml")
 
 
 @pin.command(name="verify")
@@ -599,16 +711,43 @@ def add(
     ),
 )
 @click.option(
+    "--revision",
+    default="",
+    help=(
+        "Revision an hf: remote is read at for this call, never recorded; default:"
+        " the pin's dataset revision, else the study HEAD."
+    ),
+)
+@click.option(
+    "--retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=(
+        "Retry a transient remote read (timeout, transport error, HTTP 5xx/429) up"
+        " to N times with short backoff; default 2."
+    ),
+)
+@click.option(
     "--data-root",
     "data_root",
     default=None,
     help="Explicit dataset root for this call; it never falls through to another root.",
 )
-def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
+def pin_verify(
+    name: str,
+    check_remote: bool,
+    revision: str,
+    retries: int | None,
+    data_root: str | None,
+) -> None:
     """Verify parents and local and remote bytes; a remote match records the flags."""
     from julian import pins
     from julian.model import Diagnostic
 
+    if revision and not check_remote:
+        raise click.UsageError("--revision needs --remote")
+    if retries is not None and not check_remote:
+        raise click.UsageError("--retries needs --remote")
     root = _pin_root()
     dataset_root, _, findings = pins.resolve_pin(root, name, data_root=data_root)
     if dataset_root is None:
@@ -632,7 +771,14 @@ def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
     for finding in findings:
         if not finding.is_error:
             _pin_report("pin verify", [finding])
-    diagnostics = pins.verify(root, name, remote=check_remote, dataset_root=dataset_root)
+    diagnostics = pins.verify(
+        root,
+        name,
+        remote=check_remote,
+        dataset_root=dataset_root,
+        revision=revision,
+        retries=pins.REMOTE_RETRIES if retries is None else retries,
+    )
     _pin_report("pin verify", diagnostics)
     where = "local and remote digests match" if check_remote else "local digests match"
     click.echo(f"{name} verified: {where} at {dataset_root}")
@@ -640,15 +786,97 @@ def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
 
 @pin.command()
 @click.argument("name")
-def gaps(name: str) -> None:
+@click.option(
+    "--record",
+    "record",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings) to record on the pin, then list its gaps."
+    ),
+)
+def gaps(name: str, record: str) -> None:
     """List the gaps that keep a collection pin incomplete."""
     from julian import pins
 
     root = _pin_root()
+    if record:
+        _pin_report("pin gaps", pins.record_gaps(root, name, record))
+        click.echo(f"{name}: gaps recorded")
     diagnostics = pins.gaps(root, name)
     _pin_report("pin gaps", diagnostics)
     if not diagnostics:
         click.echo(f"{name}: complete, present and verified")
+
+
+#: The dataset roles and visibilities S16 names. Mirrors ``julian.pins``; kept
+#: literal here so importing the CLI stays cheap.
+DATASET_ROLES = ("captured", "derived", "reference")
+DATASET_VISIBILITIES = ("public", "private")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def dataset(ctx: click.Context) -> None:
+    """Declare the datasets a study reads from (S16)."""
+    if ctx.invoked_subcommand is None:
+        click.echo("dataset: a subcommand is required: add", err=True)
+        raise SystemExit(2)
+
+
+@dataset.command(name="add")
+@click.argument("dataset_id")
+@click.option(
+    "--repo",
+    required=True,
+    help="Repository identity, e.g. hf:owner/name; never a path.",
+)
+@click.option(
+    "--role",
+    required=True,
+    type=click.Choice(DATASET_ROLES),
+    help="What the dataset is to this study.",
+)
+@click.option(
+    "--revision",
+    default="",
+    help="Tag, branch or commit the bytes were captured at; empty records none yet.",
+)
+@click.option(
+    "--visibility",
+    required=True,
+    type=click.Choice(DATASET_VISIBILITIES),
+    help="Who may read the dataset repository.",
+)
+def dataset_add(
+    dataset_id: str, repo: str, role: str, revision: str, visibility: str
+) -> None:
+    """Write one ``[[dataset]]`` entry into RESEARCH.toml (S16).
+
+    The entry goes through the same shape and declaration validators ``check``
+    runs, so a declaration that would fail ``check`` is refused with the same
+    code and the manifest keeps its bytes. An empty ``--revision`` is written
+    as given and reported as ``DS.REVISION_UNRECORDED``.
+    """
+    from julian import pins
+
+    root = _claims_root("dataset add")
+    diagnostics = pins.declare(
+        root,
+        dataset_id,
+        repo=repo,
+        role=role,
+        revision=revision,
+        visibility=visibility,
+    )
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    ident = dataset_id.strip()
+    click.echo(f"dataset {ident} declared in RESEARCH.toml")
+    click.echo(
+        f"next: julian pin add <name> --dataset {ident} --path <member path"
+        " relative to the dataset root>"
+    )
 
 
 # --- data: where a dataset lives on this machine (S17), and the one fetch --
@@ -2058,7 +2286,7 @@ def gate(transition: str, object: str | None) -> None:
 def release(ctx: click.Context) -> None:
     """Publish a Release: gate on durability, then write the immutable record."""
     if ctx.invoked_subcommand is None:
-        click.echo("release: a subcommand is required: publish", err=True)
+        click.echo("release: a subcommand is required: publish, supersede", err=True)
         raise SystemExit(2)
 
 
@@ -2091,6 +2319,69 @@ def publish(release_id: str, durable_outputs: tuple[str, ...]) -> None:
     if _print_diagnostics(diagnostics):
         raise SystemExit(2)
     click.echo(artifact)
+
+
+@release.command()
+@click.argument("release_id", metavar="ID")
+@click.option(
+    "--by",
+    "by",
+    required=True,
+    metavar="ID",
+    help="Published successor Release that supersedes ID.",
+)
+def supersede(release_id: str, by: str) -> None:
+    """Mark a published Release superseded by a published successor.
+
+    Moves only the manifest's ``[[release]]`` entry: state becomes superseded
+    and ``superseded_by`` names the successor; both artifacts stay byte-identical.
+    Exit 0, or 2 with every refusal.
+    """
+    from julian import release as releases
+
+    root = _claims_root("release supersede")
+    state, diagnostics = releases.supersede(root, release_id, by=by)
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(f"release {release_id} {state} by {by}")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def handover(ctx: click.Context) -> None:
+    """Record a refreshed Handover: the state document the release gate reads."""
+    if ctx.invoked_subcommand is None:
+        click.echo("handover: a subcommand is required: touch", err=True)
+        raise SystemExit(2)
+
+
+@handover.command()
+@click.option(
+    "--against",
+    "against",
+    default="",
+    metavar="ID",
+    help="Release the Handover is fresh against (default: the latest Release).",
+)
+def touch(against: str) -> None:
+    """Set [handover] updated = now (UTC) and fresh_against to the latest Release.
+
+    Writes the manifest's freshness record only: notes/HANDOVER.md is yours to
+    refresh. Prints the recorded pair and warns when this clock cannot postdate
+    the newest run. Exit 0, or 2 on a refusal.
+    """
+    from julian import handover as handovers
+
+    root = _claims_root("handover touch")
+    record, diagnostics = handovers.touch(root, against=against)
+    if not record:
+        _print_diagnostics(diagnostics)
+        raise SystemExit(2)
+    click.echo(
+        f"handover: updated {record['updated']}, "
+        f"fresh_against {record['fresh_against'] or 'none'}"
+    )
+    _print_diagnostics(diagnostics)
 
 
 @main.command()

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from julian import manifest, readme, release
+from julian import manifest, readme, release, validate
 from julian.cli import main
 
 #: The concluded conformance repository (valid, and deliberately stale in places).
@@ -588,3 +588,417 @@ def test_cli_reopen_refuses_a_thesis_that_is_not_closed(
 
     assert result.exit_code == 2
     assert "REOPEN.NOT_CLOSED" in _stderr(result)
+
+
+def _as_dataset_pin(
+    repo: Path,
+    name: str,
+    *,
+    dataset: str = "raw",
+    verified: bool = True,
+    declare: bool = True,
+) -> None:
+    """Re-point one fixture pin at a declared dataset: no recorded remote (S16)."""
+    document = _doc(repo)
+    if declare:
+        manifest.array_of_tables(document, "dataset").append(
+            {
+                "id": dataset,
+                "repo": "hf:owner/res-001-tape-queue",
+                "role": "captured",
+                "revision": "3f9c1ab",
+                "visibility": "public",
+            }
+        )
+    pin = _row(document, "data", "name", name)
+    pin["dataset"] = dataset
+    pin["remote"] = ""
+    pin["verified"] = verified
+    _save(repo, document)
+    if declare:
+        member = str(pin["path"])
+        checkout = repo.parent / "res-001-tape-queue"
+        target = checkout / member
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / member, target)
+
+
+def test_publish_accepts_a_verified_dataset_pin_whose_remote_is_derived(
+    tmp_path: Path,
+) -> None:
+    """R7.1, R11: a dataset pin records no remote; the gate reads the derived one."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s")
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert (artifact, diagnostics) == ("releases/r1.json", [])
+    payload = json.loads((repo / "releases" / "r1.json").read_text(encoding="utf-8"))
+    snapshot = next(pin for pin in payload["pins"] if pin["name"] == "tape_1s")
+    assert snapshot["verified"] is True
+    assert snapshot["remote"] == "hf:owner/res-001-tape-queue/data/tape_1s"
+
+
+def test_publish_refuses_a_dataset_pin_that_was_never_verified(tmp_path: Path) -> None:
+    """R7.1: the derived remote is not a substitute for verified = true."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s", verified=False)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+    assert not (repo / "releases" / "r1.json").exists()
+
+
+def test_publish_refuses_a_verified_flag_with_no_remote_copy(tmp_path: Path) -> None:
+    """R3.2: verified alone never satisfies the gate when no remote exists."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    _row(document, "data", "name", "tape_1s")["remote"] = ""
+    _save(repo, document)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+
+
+def test_publish_refuses_a_pin_on_the_self_dataset_with_no_recorded_remote(
+    tmp_path: Path,
+) -> None:
+    """R11.1: the implicit self dataset derives no remote, so the gate refuses."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s", dataset="self", declare=False)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+
+
+def test_retire_accepts_a_verified_dataset_pin(tmp_path: Path) -> None:
+    """R3.2, R8.1: retirement reads the dataset pin's derived remote too."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s")
+    assert release.publish(repo, "r1")[0] == "releases/r1.json"
+    _refresh_handover(repo, against="r1")
+    _make_durable(repo, "legacy_feed")
+
+    state, diagnostics = release.retire(repo, "finished")
+
+    assert (state, diagnostics) == ("retired", [])
+
+
+# --- (i) the read-only gate predicts the publish ----------------------------
+
+
+def _unpublished(tmp_path: Path) -> Path:
+    """A publishable fixture copy with no Release recorded yet."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    document["release"] = []
+    _save(repo, document)
+    return repo
+
+
+def _facts_of(repo: Path) -> validate.Facts:
+    facts, problems = validate.load_facts(repo)
+    assert facts is not None, problems
+    return facts
+
+
+def test_gate_release_passes_on_an_unpublished_publishable_repo(tmp_path: Path) -> None:
+    """The gate names no blocker where the publish it predicts will succeed."""
+    repo = _unpublished(tmp_path)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert blocking == []
+    assert (artifact, diagnostics) == ("releases/REL1.json", [])
+
+
+def test_gate_release_refuses_an_unverified_pin_before_any_release_exists(
+    tmp_path: Path,
+) -> None:
+    """R7.1: with no [[release]] yet the gate still names the pin publish refuses."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    pin = _row(document, "data", "name", "tape_1s")
+    pin["verified"] = False
+    pin["remote"] = ""
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert _codes(blocking) == ["RELEASE.UNVERIFIED_PIN"]
+    assert [d.subject for d in blocking] == ["REL1"]
+    assert "tape_1s" in _hints(blocking, "RELEASE.UNVERIFIED_PIN")
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+
+
+def test_gate_release_and_publish_agree_on_an_unadjudicated_claim(
+    tmp_path: Path,
+) -> None:
+    """The verdict-per-claim rule blocks the read-only gate as it blocks publish."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    _row(document, "verdict", "id", "V1")["state"] = "proposed"
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert "RELEASE.UNADJUDICATED_CLAIM" in _codes(blocking)
+    assert "C1@rev2" in _hints(blocking, "RELEASE.UNADJUDICATED_CLAIM")
+    assert artifact == ""
+    assert "RELEASE.UNADJUDICATED_CLAIM" in _codes(diagnostics)
+
+
+def test_gate_release_and_publish_agree_on_a_readme_at_the_wrong_stage(
+    tmp_path: Path,
+) -> None:
+    """The README contract blocks the read-only gate as it blocks publish."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    document["thesis"] = "active"
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert "README.STAGE_WRONG" in _codes(blocking)
+    assert artifact == ""
+    assert "README.STAGE_WRONG" in _codes(diagnostics)
+
+
+def test_cli_gate_release_refuses_what_publish_refuses_with_no_release_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #65: gate release exits 2 with the code publish refuses with."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    pin = _row(document, "data", "name", "tape_1s")
+    pin["verified"] = False
+    pin["remote"] = ""
+    _save(repo, document)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    gated = runner.invoke(main, ["gate", "release"])
+    published = runner.invoke(main, ["release", "publish", "REL1"])
+
+    assert gated.exit_code == 2
+    assert "RELEASE.UNVERIFIED_PIN REL1:" in _stderr(gated)
+    assert "tape_1s" in _stderr(gated)
+    assert published.exit_code == 2
+    assert "RELEASE.UNVERIFIED_PIN" in _stderr(published)
+    assert not (repo / "releases" / "REL1.json").exists()
+
+
+def test_publish_snapshots_the_claim_revision_the_release_names(tmp_path: Path) -> None:
+    """A Release naming C1@rev2 records rev2's body, not the earlier revision's."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    manifest.array_of_tables(document, "claim").insert(
+        0,
+        {
+            "id": "C1",
+            "rev": 1,
+            "state": "superseded",
+            "statement": "the superseded statement",
+            "falsifier": "the superseded falsifier",
+            "decision": "the superseded decision rule",
+            "protocol": "1" * 64,
+            "anchor": "tag:freeze/res-001/C1/rev1",
+            "sha256": "2" * 64,
+            "supersedes": "",
+        },
+    )
+    _save(repo, document)
+
+    artifact, diagnostics = release.publish(repo, "r1", durable_outputs=[F1_OUTPUT])
+
+    assert diagnostics == []
+    record = json.loads((repo / artifact).read_text(encoding="utf-8"))
+    assert [(claim["id"], claim["rev"], claim["anchor"]) for claim in record["claims"]] == [
+        ("C1", 2, "tag:freeze/res-001/C1/rev2")
+    ]
+
+
+# --- (h) README drift and release supersede ---------------------------------
+
+
+def _two_releases(tmp_path: Path) -> Path:
+    repo = _publishable(tmp_path)
+    assert release.publish(repo, "r1", durable_outputs=[F1_OUTPUT])[0] == "releases/r1.json"
+    _refresh_handover(repo, against="r1")
+    assert release.publish(repo, "r2", durable_outputs=[F1_OUTPUT])[0] == "releases/r2.json"
+    return repo
+
+
+def _edit_readme(repo: Path) -> None:
+    path = repo / "README.md"
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n\nEdited after the Release.\n",
+        encoding="utf-8",
+    )
+
+
+def test_check_warns_when_the_readme_changed_after_the_published_release(
+    tmp_path: Path,
+) -> None:
+    """Issue #68, R7: a rewritten README drifts from the Release's recorded digest."""
+    repo = _publishable(tmp_path)
+    assert release.publish(repo, "r1")[0] == "releases/r1.json"
+    recorded = readme.digest((repo / "README.md").read_text(encoding="utf-8"))
+    _edit_readme(repo)
+    current = readme.digest((repo / "README.md").read_text(encoding="utf-8"))
+
+    drift = [
+        diagnostic
+        for diagnostic in validate.check(repo)
+        if diagnostic.code == "RELEASE.README_DRIFT"
+    ]
+
+    assert len(drift) == 1
+    assert drift[0].severity == "warn"
+    assert drift[0].subject == "r1"
+    assert recorded in drift[0].hint
+    assert current in drift[0].hint
+
+
+def test_check_stays_silent_when_the_readme_matches_the_published_release(
+    tmp_path: Path,
+) -> None:
+    repo = _publishable(tmp_path)
+    assert release.publish(repo, "r1")[0] == "releases/r1.json"
+
+    codes = _codes(validate.check(repo))
+
+    assert "RELEASE.README_DRIFT" not in codes
+
+
+def test_cli_check_warns_about_readme_drift_without_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _publishable(tmp_path)
+    assert release.publish(repo, "r1")[0] == "releases/r1.json"
+    _edit_readme(repo)
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(main, ["check"])
+
+    assert result.exit_code == 0, result.output
+    assert "RELEASE.README_DRIFT r1:" in result.output
+
+
+def test_readme_drift_names_the_latest_published_release(tmp_path: Path) -> None:
+    repo = _two_releases(tmp_path)
+    assert release.supersede(repo, "r1", by="r2")[0] == "superseded"
+    _edit_readme(repo)
+
+    drift = [
+        diagnostic
+        for diagnostic in validate.check(repo)
+        if diagnostic.code == "RELEASE.README_DRIFT"
+    ]
+
+    assert [diagnostic.subject for diagnostic in drift] == ["r2"]
+
+
+def test_supersede_marks_the_prior_release_without_editing_its_artifact(
+    tmp_path: Path,
+) -> None:
+    """R7.2: a published Release is superseded by a successor, never edited in place."""
+    repo = _two_releases(tmp_path)
+    r1_artifact = (repo / "releases" / "r1.json").read_bytes()
+    r2_artifact = (repo / "releases" / "r2.json").read_bytes()
+    before_entry = dict(_row(_doc(repo), "release", "id", "r1"))
+
+    state, diagnostics = release.supersede(repo, "r1", by="r2")
+
+    assert (state, diagnostics) == ("superseded", [])
+    entry = _row(_doc(repo), "release", "id", "r1")
+    assert str(entry["state"]) == "superseded"
+    assert str(entry["superseded_by"]) == "r2"
+    assert str(entry["readme_sha256"]) == str(before_entry["readme_sha256"])
+    assert str(entry["artifact"]) == str(before_entry["artifact"])
+    assert (repo / "releases" / "r1.json").read_bytes() == r1_artifact
+    assert (repo / "releases" / "r2.json").read_bytes() == r2_artifact
+    assert str(_row(_doc(repo), "release", "id", "r2")["state"]) == "published"
+
+
+def test_supersede_refuses_unknown_releases_and_self_supersession(
+    tmp_path: Path,
+) -> None:
+    repo = _two_releases(tmp_path)
+
+    state, diagnostics = release.supersede(repo, "REL9", by="r2")
+    assert state == ""
+    assert "RELEASE.UNKNOWN" in _codes(diagnostics)
+    assert "REL9" in _hints(diagnostics, "RELEASE.UNKNOWN")
+
+    state, diagnostics = release.supersede(repo, "r1", by="REL9")
+    assert state == ""
+    assert "RELEASE.UNKNOWN" in _codes(diagnostics)
+    assert "REL9" in _hints(diagnostics, "RELEASE.UNKNOWN")
+
+    state, diagnostics = release.supersede(repo, "r1", by="r1")
+    assert state == ""
+    assert "RELEASE.SUPERSEDE_SELF" in _codes(diagnostics)
+    assert str(_row(_doc(repo), "release", "id", "r1")["state"]) == "published"
+
+    state, diagnostics = release.supersede(repo, "r1")
+    assert state == ""
+    assert "RELEASE.SUPERSEDE_BY" in _codes(diagnostics)
+
+
+def test_supersede_refuses_a_release_or_successor_that_is_not_published(
+    tmp_path: Path,
+) -> None:
+    repo = _two_releases(tmp_path)
+    assert release.supersede(repo, "r1", by="r2")[0] == "superseded"
+
+    state, diagnostics = release.supersede(repo, "r1", by="r2")
+    assert state == ""
+    assert "RELEASE.NOT_PUBLISHED" in _codes(diagnostics)
+
+    state, diagnostics = release.supersede(repo, "r2", by="r1")
+    assert state == ""
+    assert "RELEASE.NOT_PUBLISHED" in _codes(diagnostics)
+    assert "r1" in _hints(diagnostics, "RELEASE.NOT_PUBLISHED")
+
+
+def test_publish_refuses_to_republish_a_superseded_release(tmp_path: Path) -> None:
+    repo = _two_releases(tmp_path)
+    assert release.supersede(repo, "r1", by="r2")[0] == "superseded"
+
+    artifact, diagnostics = release.publish(repo, "r1", durable_outputs=[F1_OUTPUT])
+
+    assert artifact == ""
+    assert "RELEASE.IMMUTABLE" in _codes(diagnostics)
+
+
+def test_cli_release_supersede_records_the_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _two_releases(tmp_path)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    result = runner.invoke(main, ["release", "supersede", "r1", "--by", "r2"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "release r1 superseded by r2"
+    assert str(_row(_doc(repo), "release", "id", "r1")["state"]) == "superseded"
+
+    refused = runner.invoke(main, ["release", "supersede", "r1", "--by", "r2"])
+    assert refused.exit_code == 2
+    assert "RELEASE.NOT_PUBLISHED" in _stderr(refused)

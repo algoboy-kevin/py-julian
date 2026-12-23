@@ -19,4 +19,24 @@ criteria:
     state: passed
     evidence: '"assert _git(root, "tag", "--list", first_tag) == first_tag" -- tests/test_claims_probes.py:328'
     evidence_level: integration
+  - id: R2.3
+    text: >-
+      Given two revisions of one Claim declared as two [[claim]] tables, when the manifest and the
+      repository are checked, then a Claim's manifest identity is (id, rev): the two revisions coexist
+      and check clean, the same id at the same revision is MANIFEST.DUPLICATE, doctor does not call
+      two revisions a duplicate, and a run naming C1@rev2 resolves the rev-2 entry.
+    state: passed
+    evidence: '"assert codes(MINIMAL + "\n" + revised + "\n" + CLAIM) == []" -- tests/unit/test_manifest.py:591'
+    evidence_level: unit
+  - id: R2.4
+    text: >-
+      Given a frozen claim revision, when `julian new claim --rev C1@rev2` mints the next revision and
+      `julian claim supersede C1@rev1` runs, then rev 2 is a draft with supersedes = C1@rev1, rev 1
+      moves to superseded with its body, protocol digest and anchor unchanged (its tag still
+      resolves), `julian claim diff C1@rev1 C1@rev2` prints each field and the protocol leaf diff,
+      and a bad ref, gap, non-latest supersedes, forbidden state or missing successor is
+      CLAIM.REF / CLAIM.REV / CLAIM.STATE / CLAIM.NO_SUCCESSOR with the manifest unchanged.
+    state: passed
+    evidence: '"assert "C2@rev1 superseded" in result.stdout" -- tests/test_claims_probes.py:880'
+    evidence_level: integration
 body: ''

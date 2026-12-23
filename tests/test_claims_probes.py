@@ -28,7 +28,7 @@ import subprocess
 import pytest
 from click.testing import CliRunner
 
-from julian import claims, hashing, manifest
+from julian import claims, hashing, manifest, validate
 from julian.cli import main
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "conformance_repo"
@@ -655,3 +655,432 @@ def test_probe_group_without_a_subcommand_exits_2(
 
     assert result.exit_code == 2
     assert "confirm, refute" in _stderr(result)
+
+
+def test_a_second_revision_coexists_with_the_first_and_checks_clean(
+    tmp_path: pathlib.Path,
+) -> None:
+    """R2.2: rev 1 and rev 2 are separate tables; `check` accepts both."""
+    root = _copy(tmp_path)
+    _init_repo(root)
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-draft.json") == []
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [] and document is not None
+    first = [entry for entry in document["claim"] if entry["id"] == "C2"][0]
+    manifest.array_of_tables(document, "claim").append(
+        {
+            "id": "C2",
+            "rev": 2,
+            "state": "draft",
+            "statement": first["statement"],
+            "falsifier": first["falsifier"],
+            "decision": first["decision"],
+            "protocol": "",
+            "anchor": "unfrozen",
+            "sha256": "",
+            "supersedes": "C2@rev1",
+        }
+    )
+    manifest.dump(document, root / "RESEARCH.toml")
+    assert claims.freeze(root, "C2@rev2", "notes/protocol-c2-draft.json") == []
+
+    diagnostics = validate.check(root)
+
+    assert [diagnostic.code for diagnostic in diagnostics] == []
+
+
+# --- revisions: `new claim --rev`, `claim supersede`, `claim diff` ----------
+
+
+def _cli(monkeypatch: pytest.MonkeyPatch, root: pathlib.Path, *argv: str):
+    monkeypatch.chdir(root)
+    return CliRunner().invoke(main, list(argv))
+
+
+def _write_protocol(root: pathlib.Path, name: str, mapping: dict) -> str:
+    (root / "notes" / name).write_text(
+        json.dumps(mapping, indent=2) + "\n", encoding="utf-8"
+    )
+    return hashing.protocol_digest(mapping)
+
+
+def _frozen_successor(
+    root: pathlib.Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    """C2@rev1 frozen, C2@rev2 minted through the CLI and frozen on the same protocol."""
+    assert claims.freeze(root, "C2@rev1", protocol) == []
+    minted = _cli(
+        monkeypatch, root, "new", "claim", "--rev", "C2@rev2", "--title", "Revised."
+    )
+    assert minted.exit_code == 0, _stderr(minted)
+    assert claims.freeze(root, "C2@rev2", protocol) == []
+
+
+def test_plan_revision_names_the_next_revision_and_what_it_supersedes(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+
+    plan, problems = claims.plan_revision(root, "C2@rev2")
+
+    assert problems == []
+    assert plan == claims.RevisionPlan("C2", 2, "C2@rev1")
+    assert claims.plan_revision(root, supersedes="C2@rev1") == (plan, [])
+    assert claims.plan_revision(root, "C2@rev2", "C2@rev1") == (plan, [])
+
+
+def test_new_claim_rev_mints_the_next_revision_as_a_draft(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    manifest_path = root / "RESEARCH.toml"
+    manifest_path.write_text(
+        manifest_path.read_text(encoding="utf-8").replace(
+            "# A draft has no freeze anchor yet",
+            "# operator note: keep me\n# A draft has no freeze anchor yet",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    first = _claim(root, "C2", 1)
+
+    result = _cli(
+        monkeypatch,
+        root,
+        "new",
+        "claim",
+        "--rev",
+        "C2@rev2",
+        "--title",
+        "The fee-adjusted version.",
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "C2@rev2 (claim) added to RESEARCH.toml" in result.stdout
+    second = _claim(root, "C2", 2)
+    assert second["state"] == "draft"
+    assert second["statement"] == "The fee-adjusted version."
+    assert second["supersedes"] == "C2@rev1"
+    assert second["protocol"] == "" and second["anchor"] == "" and second["sha256"] == ""
+    assert _claim(root, "C2", 1) == first
+    assert "operator note: keep me" in manifest_path.read_text(encoding="utf-8")
+
+
+def test_new_claim_supersedes_derives_the_id_and_the_revision(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+
+    result = _cli(
+        monkeypatch,
+        root,
+        "new",
+        "claim",
+        "--supersedes",
+        "C2@rev1",
+        "--title",
+        "The fee-adjusted version.",
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "C2@rev2 (claim) added to RESEARCH.toml" in result.stdout
+    assert _claim(root, "C2", 2)["supersedes"] == "C2@rev1"
+    assert [entry["rev"] for entry in _parsed(root)["claim"] if entry["id"] == "C2"] == [
+        1,
+        2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("new", "claim", "--rev", "C2@rev3"),
+        ("new", "claim", "--rev", "C2@rev1"),
+        ("new", "claim", "--supersedes", "C2@rev2"),
+        ("new", "claim", "--rev", "C1@rev4"),
+    ],
+)
+def test_new_claim_rev_refuses_a_revision_that_is_not_the_next(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+
+    result = _cli(monkeypatch, root, *argv)
+
+    assert result.exit_code == 2, _stderr(result)
+    assert "CLAIM.REV" in _stderr(result)
+    assert result.stdout == ""
+    assert _manifest_bytes(root) == before
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("new", "claim", "--rev", "C9@rev2"),
+        ("new", "claim", "--supersedes", "C9@rev1"),
+    ],
+)
+def test_new_claim_rev_refuses_an_id_with_no_claim_table(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+
+    result = _cli(monkeypatch, root, *argv)
+
+    assert result.exit_code == 2, _stderr(result)
+    assert "CLAIM.UNKNOWN" in _stderr(result)
+    assert _manifest_bytes(root) == before
+
+
+@pytest.mark.parametrize(
+    "argv, code",
+    [
+        (("new", "claim", "--rev", "C1@rev3", "--supersedes", "C2@rev1"), "CLAIM.REV"),
+        (("new", "claim", "--rev", "C2"), "CLAIM.REF"),
+        (("new", "claim", "--supersedes", "C2"), "CLAIM.REF"),
+    ],
+)
+def test_new_claim_rev_refuses_disagreeing_ids_and_malformed_refs(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: tuple[str, ...],
+    code: str,
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+
+    result = _cli(monkeypatch, root, *argv)
+
+    assert result.exit_code == 2, _stderr(result)
+    assert code in _stderr(result)
+    assert _manifest_bytes(root) == before
+
+
+def test_supersede_keeps_the_earlier_revision_and_its_anchor(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2.2: superseding moves only the state; rev 1 and its anchor still resolve."""
+    root = _copy(tmp_path)
+    _init_repo(root)
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-draft.json") == []
+    first_tag = claims.anchor_tag("RES-001", "C2", 1)
+    first_commit = _tag_commit(root, first_tag)
+    frozen_first = _claim(root, "C2", 1)
+    minted = _cli(
+        monkeypatch, root, "new", "claim", "--rev", "C2@rev2", "--title", "Revised."
+    )
+    assert minted.exit_code == 0, _stderr(minted)
+    assert claims.freeze(root, "C2@rev2", "notes/protocol-c2-draft.json") == []
+
+    result = _cli(monkeypatch, root, "claim", "supersede", "C2@rev1")
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "C2@rev1 superseded" in result.stdout
+    assert _claim(root, "C2", 1) == {**frozen_first, "state": "superseded"}
+    assert _claim(root, "C2", 2)["state"] == "frozen"
+    assert _git(root, "tag", "--list", first_tag) == first_tag
+    assert _tag_commit(root, first_tag) == first_commit
+    anchored = tomllib.loads(_git(root, "show", f"{first_tag}:RESEARCH.toml"))
+    at_tag = [
+        entry
+        for entry in anchored["claim"]
+        if entry["id"] == "C2" and entry["rev"] == 1
+    ][0]
+    assert at_tag["state"] == "frozen"
+    assert at_tag["anchor"] == f"tag:{first_tag}"
+    assert validate.check(root) == []
+
+
+def test_supersede_moves_an_adjudicated_revision(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    _init_repo(root)
+    _frozen_successor(root, monkeypatch, "notes/protocol-c2-draft.json")
+    _edit_claim(root, "C2", 1, state="adjudicated")
+
+    diagnostics = claims.supersede(root, "C2@rev1")
+
+    assert diagnostics == []
+    assert _claim(root, "C2", 1)["state"] == "superseded"
+
+
+def test_supersede_refuses_while_no_later_revision_is_on_record(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    _init_repo(root)
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-draft.json") == []
+    before = _manifest_bytes(root)
+
+    diagnostics = claims.supersede(root, "C2@rev1")
+
+    assert _codes(diagnostics) == ["CLAIM.NO_SUCCESSOR"]
+    assert "C2@rev2" in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+    result = _cli(monkeypatch, root, "claim", "supersede", "C2@rev1")
+    assert result.exit_code == 2
+    assert "CLAIM.NO_SUCCESSOR" in _stderr(result)
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("state", ["draft", "superseded", "withdrawn"])
+def test_supersede_refuses_a_state_the_lifecycle_does_not_allow(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    root = _copy(tmp_path)
+    _init_repo(root)
+    _frozen_successor(root, monkeypatch, "notes/protocol-c2-draft.json")
+    _edit_claim(root, "C2", 1, state=state)
+    before = _manifest_bytes(root)
+
+    diagnostics = claims.supersede(root, "C2@rev1")
+
+    assert _codes(diagnostics) == ["CLAIM.STATE"]
+    assert state in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+
+
+@pytest.mark.parametrize(
+    "ref, code",
+    [("C1", "CLAIM.REF"), ("C9@rev1", "CLAIM.UNKNOWN"), ("C1@rev9", "CLAIM.UNKNOWN")],
+)
+def test_supersede_refuses_a_malformed_or_unknown_ref(
+    tmp_path: pathlib.Path, ref: str, code: str
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+
+    diagnostics = claims.supersede(root, ref)
+
+    assert _codes(diagnostics) == [code]
+    assert _manifest_bytes(root) == before
+
+
+def test_claim_diff_shows_every_field_and_the_protocol_leaves(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    _init_repo(root)
+    first_protocol = _write_protocol(
+        root,
+        "protocol-c2-rev1.json",
+        {"thresholds": {"accept_auc": 0.55, "min_ticks": 500}, "exclusions": ["auction"]},
+    )
+    second_protocol = _write_protocol(
+        root,
+        "protocol-c2-rev2.json",
+        {
+            "thresholds": {"accept_auc": 0.6, "min_ticks": 500},
+            "fee_model": {"taker_bps": 4.5},
+        },
+    )
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-rev1.json") == []
+    first = _claim(root, "C2", 1)
+    minted = _cli(
+        monkeypatch,
+        root,
+        "new",
+        "claim",
+        "--rev",
+        "C2@rev2",
+        "--title",
+        "The fee-adjusted statement.",
+    )
+    assert minted.exit_code == 0, _stderr(minted)
+    _edit_claim(
+        root, "C2", 2, falsifier=first["falsifier"], decision=first["decision"]
+    )
+    assert claims.freeze(root, "C2@rev2", "notes/protocol-c2-rev2.json") == []
+    second = _claim(root, "C2", 2)
+
+    result = _cli(monkeypatch, root, "claim", "diff", "C2@rev1", "C2@rev2")
+
+    assert result.exit_code == 0, _stderr(result)
+    assert result.stdout.splitlines() == [
+        "C2@rev1 -> C2@rev2",
+        "  state: unchanged",
+        "  statement: changed",
+        f"    - {first['statement']}",
+        "    + The fee-adjusted statement.",
+        "  falsifier: unchanged",
+        "  decision: unchanged",
+        f"  protocol: {first_protocol} -> {second_protocol}",
+        "  anchor: tag:freeze/res-001/C2/rev1 -> tag:freeze/res-001/C2/rev2",
+        f"  sha256: {first['sha256']} -> {second['sha256']}",
+        "  supersedes: (none) -> C2@rev1",
+        "protocol JSON (notes/protocol-c2-rev1.json -> notes/protocol-c2-rev2.json):",
+        '  - exclusions: ["auction"]',
+        "  + fee_model.taker_bps: 4.5",
+        "  ~ thresholds.accept_auc: 0.55 -> 0.6",
+    ]
+
+
+def test_claim_diff_of_one_revision_against_itself_is_all_unchanged(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+
+    result = _cli(monkeypatch, root, "claim", "diff", "C1@rev2", "C1@rev2")
+
+    assert result.exit_code == 0, _stderr(result)
+    lines = result.stdout.splitlines()
+    assert lines[0] == "C1@rev2 -> C1@rev2"
+    assert [line for line in lines[1:9] if line.endswith(": unchanged")] == lines[1:9]
+    assert lines[9] == (
+        "protocol JSON (notes/protocol-c1-rev2.json -> notes/protocol-c1-rev2.json):"
+        " no leaf changed"
+    )
+    assert len(lines) == 10
+
+
+def test_claim_diff_reports_a_protocol_file_that_is_not_on_record(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    (root / "notes" / "protocol-c2-draft.json").unlink()
+
+    result = _cli(monkeypatch, root, "claim", "diff", "C1@rev2", "C2@rev1")
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "  protocol: " in result.stdout
+    assert (
+        "protocol JSON: not compared (no protocol file on record for C2@rev1)"
+        in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    "argv, code",
+    [
+        (("claim", "diff", "C1@rev1", "C1@rev2"), "CLAIM.UNKNOWN"),
+        (("claim", "diff", "C1", "C1@rev2"), "CLAIM.REF"),
+        (("claim", "diff", "C9@rev1", "C1@rev2"), "CLAIM.UNKNOWN"),
+    ],
+)
+def test_claim_diff_refuses_unknown_and_malformed_refs(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: tuple[str, ...],
+    code: str,
+) -> None:
+    root = _copy(tmp_path)
+
+    result = _cli(monkeypatch, root, *argv)
+
+    assert result.exit_code == 2, _stderr(result)
+    assert code in _stderr(result)
+    assert result.stdout == ""
+
+
+def test_claim_group_without_a_subcommand_exits_2(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+
+    result = _cli(monkeypatch, root, "claim")
+
+    assert result.exit_code == 2
+    assert "diff, supersede" in _stderr(result)

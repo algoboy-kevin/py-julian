@@ -62,7 +62,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from julian import hashing, manifest, pins, readme, runs
+from julian import hashing, manifest, pins, readme, runs, templates
 from julian.model import TIER_RANK, Diagnostic
 
 __all__ = [
@@ -76,11 +76,17 @@ __all__ = [
     "PIN_LFS_POINTER",
     "PIN_LOCAL_ABSENT",
     "load_facts",
+    "protocol_path",
+    "load_protocol",
     "evaluate",
     "check",
     "check_report",
     "doctor",
     "gate",
+    "release_gate",
+    "prospective_release",
+    "release_scope",
+    "CONCLUDED_STAGES",
 ]
 
 #: The one manifest a repository has (AGENTS.md: no sidecar of truth).
@@ -105,6 +111,12 @@ DEAD_CLAIM_STATES = ("draft", "superseded", "withdrawn")
 
 #: Run states that can never support a Finding (PRD §6.4 rule 2).
 ORPHANING_RUN_STATES = ("failed", "incomplete", "invalidated")
+
+#: Run states a new Release never freezes (PRD §6.3, R7.2).
+DEAD_RUN_STATES = ("invalidated",)
+
+#: README stages a Release may be published from (PRD §7).
+CONCLUDED_STAGES = ("concluded", "retired")
 
 #: Transitions :func:`gate` understands (PRD §9).
 TRANSITIONS = ("freeze", "verify", "release", "retire")
@@ -190,8 +202,11 @@ class Facts:
     absent — so a green run over zero bytes is visible (S17) — and
     ``absent_severity`` grades ``PIN.LOCAL_ABSENT`` for the verb in force:
     ``warn`` under ``check``/``doctor``/``data status``, ``error`` where the
-    bytes are needed. ``protocols`` maps a Claim id to the evaluation-protocol
-    mapping whose digest the Claim records.
+    bytes are needed. ``pin_source_gaps`` maps a pin name to the
+    ``(member, gap count)`` pairs of its members whose own JSON manifest declares
+    gaps or ``complete = false`` (see :func:`julian.pins.source_declared_gaps`).
+    ``protocols`` maps a Claim reference (``C1@rev2``) to the
+    evaluation-protocol mapping whose digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
     exists now (the Release records the digest it froze). ``output_durability``
@@ -215,6 +230,7 @@ class Facts:
     files: Sequence[str] = ()
     now: _dt.datetime | None = None
     pin_datasets: Mapping[str, str] = field(default_factory=dict)
+    pin_source_gaps: Mapping[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
     not_rehashed: Sequence[str] = ()
     absent_severity: str = "warn"
 
@@ -301,12 +317,36 @@ def _tier_rank(value: Any) -> int | None:
     return TIER_RANK.get(_text(value))
 
 
-def _claim_for(manifest_doc: Mapping[str, Any], claim_id: str) -> Mapping[str, Any] | None:
-    """Return the manifest's Claim entry with ``claim_id``, or ``None``."""
-    for entry in _entries(manifest_doc, "claim"):
-        if _text(entry.get("id")) == claim_id:
-            return entry
-    return None
+def _claim_revision(entry: Mapping[str, Any]) -> int | None:
+    value = entry.get("rev")
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def claim_ref_key(claim_id: str, revision: Any) -> str:
+    """The reference one Claim revision is filed under: ``C1@rev2``."""
+    return f"{claim_id}@rev{revision}"
+
+
+def claim_entry(manifest_doc: Mapping[str, Any], ref: str) -> Mapping[str, Any] | None:
+    """The Claim entry ``ref`` names: that revision, else the highest revision on record."""
+    claim_id, revision = _claim_ref(ref)
+    entries = [
+        entry
+        for entry in _entries(manifest_doc, "claim")
+        if _text(entry.get("id")) == claim_id
+    ]
+    if not entries:
+        return None
+    if revision is not None:
+        for entry in entries:
+            if _claim_revision(entry) == revision:
+                return entry
+    return max(entries, key=lambda entry: _claim_revision(entry) or 0)
 
 
 def _run_index(facts: Facts) -> dict[str, Mapping[str, Any]]:
@@ -425,7 +465,10 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
     A mismatch names the pin and both fingerprints. A pin that records a remote
     copy but not its verification is ``PIN.REMOTE_UNVERIFIABLE``: the bytes on
     the artifact host are the only durable copy, and an unread remote is never
-    assumed (PRD §6.4 rule 1, §10, use case K4).
+    assumed (PRD §6.4 rule 1, §10, use case K4). A pin recorded ``complete``
+    whose own member manifest declares gaps or ``complete = false`` is
+    ``PIN.SOURCE_INCOMPLETE`` — a warning, because a partial capture is a fact to
+    state, but the pin record must not overstate the data it pins.
     """
     diagnostics: list[Diagnostic] = []
     for entry in facts.entries("data"):
@@ -501,7 +544,30 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     hint=(
                         f"pin {name!r} records remote {remote} but its remote fingerprint"
                         f" has not been verified; run `julian pin verify {name} --remote`"
-                        " before this pin can gate a promotion (PRD §6.4 rule 1)"
+                        " (pass `--revision <sha>` when the remote is not the study's"
+                        " own repository), or declare the dataset with `julian dataset"
+                        " add <id> --repo <identity> --role <role> --revision <sha>"
+                        " --visibility <visibility>`, adopt its checkout with"
+                        " `julian data adopt <id> <path>` and re-pin with"
+                        f" `julian pin add {name} --replace --dataset <id>`"
+                        " (S16, PRD §6.4 rule 1)"
+                    ),
+                )
+            )
+        source_gaps = facts.pin_source_gaps.get(name, ())
+        if source_gaps and _flag(entry.get("complete")):
+            total = sum(count for _, count in source_gaps)
+            detail = f"{total} gap{'' if total == 1 else 's'}" if total else "complete = false"
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.SOURCE_INCOMPLETE",
+                    "warn",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r} records complete = true, but {len(source_gaps)} of"
+                        f" its members declare {detail} in their own manifest (e.g."
+                        f" {source_gaps[0][0]}); record them with `julian pin gaps"
+                        f" {name} --record <file>`"
                     ),
                 )
             )
@@ -676,7 +742,7 @@ def _rule_claims(facts: Facts) -> list[Diagnostic]:
         claim_id, revision = _claim_ref(run.get("claim"))
         if not claim_id:
             continue
-        claim = _claim_for(facts.manifest, claim_id)
+        claim = claim_entry(facts.manifest, _text(run.get("claim")))
         reason = ""
         code = "CLAIM.UNFROZEN"
         if claim is None:
@@ -708,7 +774,7 @@ def _rule_claims(facts: Facts) -> list[Diagnostic]:
                         _text(claim.get("protocol")),
                     )
                     recorded = _text(claim.get("sha256"))
-                    protocol = facts.protocols.get(claim_id)
+                    protocol = facts.protocols.get(claim_ref_key(claim_id, claim.get("rev")))
                     protocol_now = (
                         hashing.protocol_digest(protocol) if protocol is not None else ""
                     )
@@ -909,12 +975,17 @@ def _tier_name(rank: int) -> str:
 # --- rule 7: release and retirement ----------------------------------------
 
 
+def _pin_remote(entry: Mapping[str, Any], facts: Facts) -> str:
+    """The remote a pin's bytes can be read at: recorded, or derived from its dataset."""
+    return pins.remote_for(entry, facts.manifest)[0]
+
+
 def _pin_verified(entry: Mapping[str, Any], facts: Facts) -> bool:
     """True when a pin's remote copy is verified and its bytes still match."""
     name = _text(entry.get("name"))
     if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING, PIN_LFS_POINTER):
         return False
-    return _flag(entry.get("verified")) and bool(_text(entry.get("remote")))
+    return _flag(entry.get("verified")) and bool(_pin_remote(entry, facts))
 
 
 def _release_pins(
@@ -941,6 +1012,45 @@ def _release_pins(
                         consumed |= _run_pins(run)
         scope[release_id] = consumed
     return scope
+
+
+def _latest_published_release(facts: Facts) -> Mapping[str, Any] | None:
+    """The newest published Release by ``at``, or ``None`` when none is published."""
+    epoch = _dt.datetime.min.replace(tzinfo=_dt.timezone.utc)
+    best: Mapping[str, Any] | None = None
+    best_key: tuple[_dt.datetime, int] | None = None
+    for index, release in enumerate(facts.entries("release")):
+        if _text(release.get("state")) != "published" or not _text(release.get("id")):
+            continue
+        key = (_parse_moment(release.get("at")) or epoch, index)
+        if best_key is None or key >= best_key:
+            best_key = key
+            best = release
+    return best
+
+
+def _readme_drift_diagnostics(facts: Facts) -> list[Diagnostic]:
+    """``RELEASE.README_DRIFT`` — the working README differs from the latest Release."""
+    release = _latest_published_release(facts)
+    if release is None:
+        return []
+    release_id = _text(release.get("id"))
+    recorded = _text(release.get("readme_sha256"))
+    current = readme.digest(facts.readme)
+    if not recorded or recorded == current:
+        return []
+    return [
+        Diagnostic(
+            "RELEASE.README_DRIFT",
+            "warn",
+            subject=release_id,
+            hint=(
+                f"release {release_id} recorded readme_sha256 {recorded}, but README.md"
+                f" now hashes to {current}; publish a new Release to record the current"
+                " front page, or restore the README as published (PRD §7, §8)"
+            ),
+        )
+    ]
 
 
 def _rule_releases(facts: Facts) -> list[Diagnostic]:
@@ -1041,6 +1151,8 @@ def _rule_releases(facts: Facts) -> list[Diagnostic]:
                     )
                 )
 
+    diagnostics.extend(_readme_drift_diagnostics(facts))
+
     if _text(facts.manifest.get("thesis")) == "retired":
         thesis_id = _text(facts.manifest.get("id")) or "thesis"
         for name, entry in sorted(pins_by_name.items()):
@@ -1058,6 +1170,223 @@ def _rule_releases(facts: Facts) -> list[Diagnostic]:
                     )
                 )
     return diagnostics
+
+
+# --- release promotion: the prospective checkpoint -------------------------
+
+
+def release_scope(facts: Facts) -> tuple[list[str], list[str], list[str]]:
+    """Return ``(claim refs, run ids, pin names)`` a Release freezes.
+
+    Every recorded run that is not invalidated is in the checkpoint; the Claims
+    and pins it touches follow from the runs. An invalidated run is history, not
+    evidence — R7.2 says a released run that is later invalidated is retracted or
+    superseded, never re-frozen.
+    """
+    records = _run_index(facts)
+    run_ids = sorted(
+        run_id
+        for run_id, record in records.items()
+        if _text(record.get("state")) not in DEAD_RUN_STATES
+    )
+    claims: dict[str, None] = {}
+    pins_consumed: dict[str, None] = {}
+    for run_id in run_ids:
+        record = records[run_id]
+        claim = _text(record.get("claim"))
+        if claim:
+            claims.setdefault(claim, None)
+        for pin in _run_pins(record):
+            pins_consumed.setdefault(pin, None)
+    return sorted(claims), run_ids, sorted(pins_consumed)
+
+
+def _claim_refs(facts: Facts, claims: Iterable[str]) -> list[str]:
+    """Qualify each claim with the revision its manifest entry now records."""
+    refs: list[str] = []
+    for claim in claims:
+        claim_id, _ = _claim_ref(claim)
+        entry = claim_entry(facts.manifest, claim)
+        rev = entry.get("rev", 0) if entry is not None else 0
+        refs.append(f"{claim_id}@rev{rev}")
+    return refs
+
+
+def _next_release_id(facts: Facts) -> str:
+    """The next free Release id in the manifest, as ``new release`` mints it."""
+    used = [
+        _text(entry.get("id"))
+        for entry in facts.entries("release")
+        if _text(entry.get("id"))
+    ]
+    return templates.next_kind_id("release", used)
+
+
+def prospective_release(facts: Facts) -> dict[str, Any]:
+    """The ``[[release]]`` entry a publish would append from the live runs.
+
+    No ``at``: a Release that does not exist yet cannot be the one the Handover
+    must already be fresh against (PRD §6.3).
+    """
+    claims, run_ids, _ = release_scope(facts)
+    return {
+        "id": _next_release_id(facts),
+        "state": "published",
+        "claims": _claim_refs(facts, claims),
+        "manifests": {
+            run_id: facts.manifest_digests.get(run_id, "") for run_id in run_ids
+        },
+    }
+
+
+def _release_claim_diagnostics(
+    facts: Facts, entry: Mapping[str, Any]
+) -> list[Diagnostic]:
+    """``RELEASE.UNADJUDICATED_CLAIM`` — a Claim in the Release is not adjudicated.
+
+    PRD §6.3: a Claim is *adjudicated* by an accepted Verdict, and an accepted
+    Verdict states what the findings establish **and what they do not** (R6.1).
+    So a Verdict counts here only when it is accepted *and* carries a non-claims
+    section; a Verdict that establishes something and never says what it fails
+    to establish has not adjudicated the Claim — it has made a claim of its own.
+
+    The Claim's own ``state`` is not trusted on its own: a Claim can carry
+    ``frozen`` while its Verdict is accepted (the conformance fixture does), and
+    a Claim marked ``adjudicated`` with no Verdict is still an unjudged question.
+    A falsified outcome is an accepted Verdict like any other: a negative result
+    is a completed outcome (R6.2), not a blocker.
+    """
+    verdicts: dict[str, list[Mapping[str, Any]]] = {}
+    for verdict in facts.entries("verdict"):
+        if _text(verdict.get("state")) != "accepted":
+            continue
+        claim_id, _ = _claim_ref(_text(verdict.get("claim")))
+        verdicts.setdefault(claim_id, []).append(verdict)
+
+    diagnostics: list[Diagnostic] = []
+    for ref in _ids(entry.get("claims")):
+        claim_id, _ = _claim_ref(ref)
+        judged = [
+            verdict
+            for verdict in verdicts.get(claim_id, [])
+            if _text(verdict.get("does_not_establish"))
+        ]
+        if judged:
+            continue
+        if claim_id in verdicts:
+            hint = (
+                f"the accepted Verdict for {ref} states nothing it does not establish;"
+                " a Verdict without its non-claims is refused, because a proxy result"
+                " read as conviction is exactly what this field exists to stop"
+                " (PRD §6.3, R6.1)"
+            )
+        else:
+            hint = (
+                f"claim {ref} has no accepted Verdict, so the Release would freeze an"
+                " open question; adjudicate it first — a falsified Claim is a completed"
+                " outcome, an unjudged one is not (PRD §6.3, R6.2)"
+            )
+        diagnostics.append(
+            Diagnostic("RELEASE.UNADJUDICATED_CLAIM", "error", subject=ref, hint=hint)
+        )
+    return diagnostics
+
+
+def _release_readme_diagnostics(facts: Facts) -> list[Diagnostic]:
+    """The README contract a Release gates on (PRD §7, reused from julian.readme)."""
+    text = facts.readme
+    thesis_state = _text(facts.manifest.get("thesis"))
+    stage = readme.STAGE_BY_THESIS.get(thesis_state, "")
+    claims = facts.entries("claim")
+    verdicts = facts.entries("verdict")
+    findings = facts.entries("finding")
+
+    diagnostics: list[Diagnostic] = []
+    if stage not in CONCLUDED_STAGES:
+        diagnostics.append(
+            Diagnostic(
+                "README.STAGE_WRONG",
+                "error",
+                subject=stage or thesis_state or "README.md",
+                hint=(
+                    f"the front page is at the {stage or 'unknown'} stage (thesis"
+                    f" {thesis_state or 'in no state'}); a Release is published from the"
+                    " concluded stage, where Results states each Verdict and its limits"
+                    " (PRD §7)"
+                ),
+            )
+        )
+    diagnostics.extend(readme.stage_check(text, thesis_state, claims, verdicts, findings))
+    diagnostics.extend(
+        diagnostic
+        for diagnostic in readme.results_citations(text, verdicts)[1]
+        if diagnostic.is_error
+    )
+    diagnostics.extend(readme.abstract_rewritten(text, thesis_state))
+    return diagnostics
+
+
+def _release_evidence_diagnostic(entry: Mapping[str, Any]) -> list[Diagnostic]:
+    """``RELEASE.NO_EVIDENCE`` — a Release over no run that is still evidence."""
+    if _ids(entry.get("manifests")):
+        return []
+    return [
+        Diagnostic(
+            "RELEASE.NO_EVIDENCE",
+            "error",
+            subject=_text(entry.get("id")),
+            hint=(
+                "the repository records no run that is still evidence, so a Release"
+                " would freeze nothing; record a confirmatory run first (PRD §6.3)"
+            ),
+        )
+    ]
+
+
+def _with_release(facts: Facts, entry: Mapping[str, Any]) -> Facts:
+    """Return ``facts`` with ``entry`` recorded as its Release in the manifest."""
+    document = dict(facts.manifest)
+    release_id = _text(entry.get("id"))
+    entries = [
+        existing
+        for existing in document.get("release", []) or []
+        if _text(existing.get("id")) != release_id
+    ]
+    entries.append(dict(entry))
+    document["release"] = entries
+    return replace(facts, manifest=document)
+
+
+def release_gate(facts: Facts, entry: Mapping[str, Any]) -> list[Diagnostic]:
+    """Every reason ``entry`` may not be published as a Release; errors first.
+
+    The eight rules plus the cascades are evaluated over a **prospective**
+    repository — the same one with this Release appended — so
+    ``RELEASE.UNVERIFIED_PIN``, ``RELEASE.LOCAL_ONLY_OUTPUT``,
+    ``RELEASE.MANIFEST_DRIFT`` and ``REVIEW.BLOCKING`` come from the engine the
+    read-only ``gate`` verb prints, not from a second copy of the rules that
+    could drift away from it. The Handover is judged against the repository
+    *before* this Release: the prospective entry would always be the newest
+    Release, so a Handover could never satisfy it and publishing would be
+    impossible (PRD §6.3).
+    """
+    graded = replace(facts, absent_severity="error")
+    candidate = _with_release(graded, entry)
+    prefixes = _TRANSITION_CODES["release"]
+    diagnostics = [
+        diagnostic
+        for diagnostic in evaluate(candidate)
+        if diagnostic.is_error and diagnostic.code.startswith(prefixes)
+    ]
+    diagnostics.extend(_release_claim_diagnostics(graded, entry))
+    diagnostics.extend(
+        diagnostic
+        for diagnostic in _release_readme_diagnostics(graded)
+        if diagnostic.is_error
+    )
+    diagnostics.extend(_release_evidence_diagnostic(entry))
+    diagnostics.extend(_handover_diagnostics(graded, "error"))
+    return _sorted(diagnostics)
 
 
 # --- rule 8: blocking reviews ----------------------------------------------
@@ -1727,7 +2056,9 @@ def _handover_diagnostics(facts: Facts, severity: str) -> list[Diagnostic]:
             "DOC.HANDOVER_STALE",
             severity,
             subject=subject,
-            hint="; ".join(reasons) + ". Refresh notes/HANDOVER.md and record it (PRD §6.3).",
+            hint=readme.handover_stale_hint(
+                reasons, latest_release, newest_run, newest_id
+            ),
         )
     ]
 
@@ -1755,19 +2086,24 @@ def _doctor_duplicates(facts: Facts) -> list[Diagnostic]:
             identifier = _text(entry.get(key))
             if not identifier:
                 continue
-            if identifier in seen:
+            identity = (
+                claim_ref_key(identifier, _text(entry.get("rev")))
+                if kind == "claim"
+                else identifier
+            )
+            if identity in seen:
                 diagnostics.append(
                     Diagnostic(
                         "DOCTOR.DUPLICATE",
                         "warn",
-                        subject=identifier,
+                        subject=identity,
                         hint=(
-                            f"{kind} id {identifier!r} is declared more than once; ids are"
+                            f"{kind} {identity!r} is declared more than once; ids are"
                             " the repository's identity and cannot be shared"
                         ),
                     )
                 )
-            seen.setdefault(identifier, None)
+            seen.setdefault(identity, None)
     run_ids = [_text(entry.get("id")) for entry in facts.entries("run")]
     declared = [run_id for run_id in run_ids if run_id]
     if len(declared) != len(set(declared)):
@@ -1854,8 +2190,8 @@ def _parse_moment(value: Any) -> _dt.datetime | None:
     return moment.astimezone(_dt.timezone.utc)
 
 
-def _load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any] | None:
-    """Find and parse a Claim's protocol file under ``notes/``.
+def protocol_path(base: Path, claim_id: str, revision: Any) -> Path | None:
+    """The protocol file a Claim revision's digest is re-derived from, or ``None``.
 
     The schema records the protocol *digest*, not its body, so the body lives in
     ``notes/``. The convention is ``protocol-<claim>-rev<rev>.json``; a draft
@@ -1875,10 +2211,16 @@ def _load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any
             candidates = sorted(notes.glob(f"protocol-{slug}-*.json"))
         except OSError:
             candidates = []
-    if len(candidates) != 1:
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any] | None:
+    """Parse the protocol file :func:`protocol_path` names; ``None`` when absent or not a mapping."""
+    path = protocol_path(base, claim_id, revision)
+    if path is None:
         return None
     try:
-        value = json.loads(candidates[0].read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, Mapping) else None
@@ -1935,6 +2277,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
     # the implicit ``self`` dataset and resolves to the repository root.
     resolved: dict[str, Path | None] = {}
     resolution_findings: dict[str, list[Diagnostic]] = {}
+    pin_source_gaps: dict[str, tuple[tuple[str, int], ...]] = {}
     for entry in _entries(plain, "data"):
         name = _text(entry.get("name"))
         if not name:
@@ -1971,6 +2314,9 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             pin_checks[name] = PIN_UNVERIFIABLE
         else:
             pin_checks[name] = PIN_MATCH
+        declared_gaps = pins.source_declared_gaps(dataset_root, entry)
+        if declared_gaps:
+            pin_source_gaps[name] = tuple(declared_gaps)
 
     for ident in resolved:
         diagnostics.extend(resolution_findings[ident])
@@ -1994,9 +2340,9 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         claim_id = _text(entry.get("id"))
         if not claim_id:
             continue
-        protocol = _load_protocol(base, claim_id, entry.get("rev"))
+        protocol = load_protocol(base, claim_id, entry.get("rev"))
         if protocol is not None:
-            protocols[claim_id] = protocol
+            protocols[claim_ref_key(claim_id, entry.get("rev"))] = protocol
 
     manifest_digests: dict[str, str] = {}
     run_ids = set(run_documents)
@@ -2020,6 +2366,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         files=_list_files(base),
         now=None,
         pin_datasets=pin_datasets,
+        pin_source_gaps=pin_source_gaps,
         not_rehashed=tuple(not_rehashed),
     )
     return facts, diagnostics
@@ -2066,15 +2413,20 @@ def gate(facts: Facts, transition: str) -> list[Diagnostic]:
     ``transition`` is one of :data:`TRANSITIONS`. The gate reuses
     :func:`evaluate`, so it can print a verdict for a transition without
     performing it: ``freeze`` is blocked by a Claim rule or a blocking Review,
-    ``verify`` by a run, claim, probe or finding rule, and ``release``/``retire``
-    by those plus pins, verdicts, release durability and a stale Handover. Only
-    errors block; warnings are advice (PRD §5.4, §9). ``gate`` is in the
-    promotion path, so it grades an absent dataset as an error (S17).
+    ``verify`` by a run, claim, probe or finding rule, and ``retire`` by those
+    plus pins, verdicts, release durability and a stale Handover. ``release``
+    judges the prospective Release a publish would append (see
+    :func:`release_gate`), so the read-only gate and ``release publish`` answer
+    with the same blockers. Only errors block; warnings are advice (PRD §5.4,
+    §9). ``gate`` is in the promotion path, so it grades an absent dataset as an
+    error (S17).
     """
     if transition not in TRANSITIONS:
         raise ValueError(
             f"unknown transition {transition!r}; expected one of {', '.join(TRANSITIONS)}"
         )
+    if transition == "release":
+        return release_gate(facts, prospective_release(facts))
     prefixes = _TRANSITION_CODES[transition]
     graded = replace(facts, absent_severity="error")
     blocking = [
@@ -2082,6 +2434,6 @@ def gate(facts: Facts, transition: str) -> list[Diagnostic]:
         for diagnostic in evaluate(graded)
         if diagnostic.is_error and diagnostic.code.startswith(prefixes)
     ]
-    if transition in ("release", "retire"):
-        blocking.extend(_handover_diagnostics(facts, "error"))
+    if transition == "retire":
+        blocking.extend(_handover_diagnostics(graded, "error"))
     return _sorted(blocking)

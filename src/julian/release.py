@@ -21,8 +21,9 @@ Three transitions live here, and all three are *gates first, write second*:
 
 Nothing here pushes, tags or moves bytes: the artifact is written locally and
 no git state is touched (PRD §9, NF8). The rules themselves are not
-re-implemented — :func:`julian.validate.gate` is reused over a *prospective*
-Facts so the verb and the read-only ``gate`` verb can never disagree.
+re-implemented — :func:`julian.validate.release_gate` is reused over a
+*prospective* Facts so the verb and the read-only ``gate`` verb can never
+disagree.
 
 The one module-level ``tomlkit`` rule still holds: this module never imports
 it, it goes through :mod:`julian.manifest` for every read and write.
@@ -30,7 +31,6 @@ it, it goes through :mod:`julian.manifest` for every read and write.
 
 from __future__ import annotations
 
-import copy
 import datetime as _dt
 import json
 import os
@@ -38,16 +38,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from julian import hashing, manifest, readme, validate
+from julian import hashing, manifest, pins, readme, validate
 from julian.model import Diagnostic, can_transition
 
 __all__ = [
     "MANIFEST_NAME",
     "RELEASES_DIR",
     "PUBLISHED",
+    "SUPERSEDED",
     "CONCLUDED_STAGES",
     "artifact_path",
     "publish",
+    "supersede",
     "retire",
     "reopen",
 ]
@@ -61,15 +63,15 @@ RELEASES_DIR = "releases"
 #: The one Release state a new artifact is recorded in (PRD §6.3).
 PUBLISHED = "published"
 
+#: The state a Release enters when a successor replaces it (PRD §6.3).
+SUPERSEDED = "superseded"
+
 #: README stages a Release may be published from. ``retired`` is ``concluded``
 #: plus two sections (PRD §7), so it satisfies the concluded contract.
-CONCLUDED_STAGES = ("concluded", "retired")
+CONCLUDED_STAGES = validate.CONCLUDED_STAGES
 
 #: Thesis states that can be reopened (PRD §6.3: "concluded → retired (reopenable)").
 REOPENABLE = ("concluded", "retired")
-
-#: Run states that can never be frozen into a new checkpoint (PRD §6.3, R7.2).
-DEAD_RUN_STATES = ("invalidated",)
 
 #: The shape of ``releases/<id>.json``; bump it if the record changes.
 ARTIFACT_SCHEMA = 1
@@ -151,61 +153,10 @@ def artifact_path(root: str | Path, release_id: str) -> Path:
 # --- what a Release freezes ------------------------------------------------
 
 
-def _run_records(facts: validate.Facts) -> dict[str, dict[str, Any]]:
-    """Merge the ``[[run]]`` index with ``runs/<id>/manifest.toml``.
-
-    The run manifest is authoritative when both exist — the index is a summary
-    (rule 3b of :mod:`julian.validate` says exactly this).
-    """
-    records: dict[str, dict[str, Any]] = {}
-    for entry in facts.entries("run"):
-        run_id = _text(entry.get("id"))
-        if run_id:
-            records[run_id] = dict(entry)
-    for run_id, document in facts.runs.items():
-        if not run_id:
-            continue
-        merged = records.get(run_id, {})
-        merged.update(dict(document))
-        records[run_id] = merged
-    return records
-
-
-def _snapshot(facts: validate.Facts) -> tuple[list[str], list[str], list[str]]:
-    """Return ``(claim refs, run ids, pin names)`` a new Release freezes.
-
-    The scope is derived, never authored: every recorded run that is not
-    invalidated is in the checkpoint, and the Claims and pins it touches follow
-    from the runs. An invalidated run is history, not evidence — R7.2 says a
-    released run that is later invalidated is retracted or superseded, never
-    re-frozen.
-    """
-    records = _run_records(facts)
-    run_ids = sorted(
-        run_id
-        for run_id, record in records.items()
-        if _text(record.get("state")) not in DEAD_RUN_STATES
-    )
-    claims: dict[str, None] = {}
-    pins: dict[str, None] = {}
-    for run_id in run_ids:
-        record = records[run_id]
-        claim = _text(record.get("claim"))
-        if claim:
-            claims.setdefault(claim, None)
-        for pin in _as_list(record.get("pins")):
-            pins.setdefault(pin, None)
-    return sorted(claims), run_ids, sorted(pins)
-
-
 def _claim_snapshot(facts: validate.Facts, ref: str) -> dict[str, Any]:
     """One Claim's frozen body with the Verdicts and Findings that judge it."""
     claim_id = _claim_id(ref)
-    entry: Mapping[str, Any] = {}
-    for candidate in facts.entries("claim"):
-        if _text(candidate.get("id")) == claim_id:
-            entry = candidate
-            break
+    entry: Mapping[str, Any] = validate.claim_entry(facts.manifest, ref) or {}
     verdicts: list[dict[str, Any]] = []
     finding_ids: list[str] = []
     for verdict in facts.entries("verdict"):
@@ -262,14 +213,14 @@ def _pin_snapshot(facts: validate.Facts, name: str) -> dict[str, Any]:
             "gaps": _as_list(entry.get("gaps")),
             "replicated": _flag(entry.get("replicated")),
             "verified": _flag(entry.get("verified")),
-            "remote": _text(entry.get("remote")),
+            "remote": pins.remote_for(entry, facts.manifest)[0],
         }
     return {"name": name, "sha256": "", "missing": True}
 
 
 def _record(facts: validate.Facts, release_id: str, at: str) -> dict[str, Any]:
     """Build the permanent record of a Release (PRD §10)."""
-    claims, run_ids, pins = _snapshot(facts)
+    claims, run_ids, pins_consumed = validate.release_scope(facts)
     document = facts.manifest
     return {
         "schema": ARTIFACT_SCHEMA,
@@ -283,7 +234,7 @@ def _record(facts: validate.Facts, release_id: str, at: str) -> dict[str, Any]:
             "state": _text(document.get("thesis")),
         },
         "claims": [_claim_snapshot(facts, ref) for ref in claims],
-        "pins": [_pin_snapshot(facts, name) for name in pins],
+        "pins": [_pin_snapshot(facts, name) for name in pins_consumed],
         "manifests": {run_id: facts.manifest_digests.get(run_id, "") for run_id in run_ids},
         "readme_sha256": readme.digest(facts.readme),
     }
@@ -339,148 +290,17 @@ def _durability(
     return declared
 
 
-def _claim_diagnostics(facts: validate.Facts, payload: Mapping[str, Any]) -> list[Diagnostic]:
-    """``RELEASE.UNADJUDICATED_CLAIM`` — a Claim in the Release is not adjudicated.
-
-    PRD §6.3: a Claim is *adjudicated* by an accepted Verdict, and an accepted
-    Verdict states what the findings establish **and what they do not** (R6.1).
-    So a Verdict counts here only when it is accepted *and* carries a non-claims
-    section; a Verdict that establishes something and never says what it fails
-    to establish has not adjudicated the Claim — it has made a claim of its own.
-
-    The Claim's own ``state`` is not trusted on its own: a Claim can carry
-    ``frozen`` while its Verdict is accepted (the conformance fixture does), and
-    a Claim marked ``adjudicated`` with no Verdict is still an unjudged question.
-    A falsified outcome is an accepted Verdict like any other: a negative result
-    is a completed outcome (R6.2), not a blocker.
-    """
-    verdicts: dict[str, list[Mapping[str, Any]]] = {}
-    for verdict in facts.entries("verdict"):
-        if _text(verdict.get("state")) != "accepted":
-            continue
-        verdicts.setdefault(_claim_id(_text(verdict.get("claim"))), []).append(verdict)
-
-    diagnostics: list[Diagnostic] = []
-    for claim in payload["claims"]:
-        ref = f"{claim['id']}@rev{claim['rev']}"
-        judged = [
-            verdict
-            for verdict in verdicts.get(claim["id"], [])
-            if _text(verdict.get("does_not_establish"))
-        ]
-        if judged:
-            continue
-        if claim["id"] in verdicts:
-            hint = (
-                f"the accepted Verdict for {ref} states nothing it does not establish;"
-                " a Verdict without its non-claims is refused, because a proxy result"
-                " read as conviction is exactly what this field exists to stop"
-                " (PRD §6.3, R6.1)"
-            )
-        else:
-            hint = (
-                f"claim {ref} has no accepted Verdict, so the Release would freeze an"
-                " open question; adjudicate it first — a falsified Claim is a completed"
-                " outcome, an unjudged one is not (PRD §6.3, R6.2)"
-            )
-        diagnostics.append(
-            Diagnostic("RELEASE.UNADJUDICATED_CLAIM", "error", subject=ref, hint=hint)
-        )
-    return diagnostics
-
-
-def _readme_diagnostics(facts: validate.Facts) -> list[Diagnostic]:
-    """The README contract a Release gates on (PRD §7, reused from julian.readme)."""
-    text = facts.readme
-    thesis_state = _text(facts.manifest.get("thesis"))
-    stage = readme.STAGE_BY_THESIS.get(thesis_state, "")
-    claims = facts.entries("claim")
-    verdicts = facts.entries("verdict")
-    findings = facts.entries("finding")
-
-    diagnostics: list[Diagnostic] = []
-    if stage not in CONCLUDED_STAGES:
-        diagnostics.append(
-            Diagnostic(
-                "README.STAGE_WRONG",
-                "error",
-                subject=stage or thesis_state or "README.md",
-                hint=(
-                    f"the front page is at the {stage or 'unknown'} stage (thesis"
-                    f" {thesis_state or 'in no state'}); a Release is published from the"
-                    " concluded stage, where Results states each Verdict and its limits"
-                    " (PRD §7)"
-                ),
-            )
-        )
-    diagnostics.extend(readme.stage_check(text, thesis_state, claims, verdicts, findings))
-    diagnostics.extend(
-        diagnostic
-        for diagnostic in readme.results_citations(text, verdicts)[1]
-        if diagnostic.is_error
-    )
-    diagnostics.extend(readme.abstract_rewritten(text, thesis_state))
-    return diagnostics
-
-
 def _gate(
     facts: validate.Facts,
     payload: Mapping[str, Any],
     durable_outputs: Iterable[str] | Mapping[str, bool] | None,
-    root: str | Path,
 ) -> list[Diagnostic]:
-    """Every reason ``payload`` may not be published, errors first.
-
-    The eight rules plus the cascades are evaluated over a **prospective**
-    repository — the same one with this Release appended — so
-    ``RELEASE.UNVERIFIED_PIN``, ``RELEASE.LOCAL_ONLY_OUTPUT``,
-    ``RELEASE.MANIFEST_DRIFT`` and ``REVIEW.BLOCKING`` come from the engine the
-    read-only ``gate`` verb prints, not from a second copy of the rules that
-    could drift away from it.
-
-    The Handover is the one rule judged against the repository *before* this
-    Release: the prospective entry would always be the newest Release, so a
-    Handover could never satisfy it and publishing would be impossible. The bar
-    is the one PRD §6.3 states — current against the latest run and Release when
-    the gate runs; refreshing it after the publication is the next step.
-    """
-    document = copy.deepcopy(dict(facts.manifest))
-    entries = [
-        entry
-        for entry in document.get("release", []) or []
-        if _text(entry.get("id")) != payload["id"]
-    ]
-    entries.append(_entry(payload))
-    document["release"] = entries
+    """Every reason ``payload`` may not be published, errors first."""
     candidate = replace(
         facts,
-        manifest=document,
         output_durability=_durability(facts, payload, durable_outputs),
     )
-
-    diagnostics = [
-        diagnostic
-        for diagnostic in validate.gate(candidate, "release")
-        if diagnostic.code != "DOC.HANDOVER_STALE"
-    ]
-    diagnostics.extend(
-        readme.handover_freshness(root, facts.manifest, facts.readme, gate=True)
-    )
-    diagnostics.extend(_claim_diagnostics(facts, payload))
-    diagnostics.extend(_readme_diagnostics(facts))
-    if not payload["manifests"]:
-        diagnostics.append(
-            Diagnostic(
-                "RELEASE.NO_EVIDENCE",
-                "error",
-                subject=payload["id"],
-                hint=(
-                    "the repository records no run that is still evidence, so a Release"
-                    " would freeze nothing; record a confirmatory run first (PRD §6.3)"
-                ),
-            )
-        )
-    return _sorted(diagnostics)
+    return validate.release_gate(candidate, _entry(payload))
 
 
 # --- writing ----------------------------------------------------------------
@@ -609,6 +429,20 @@ def publish(
     relative = _relative(target, base)
 
     if target.exists() or existing is not None:
+        if existing is not None and _text(existing.get("state")) != PUBLISHED:
+            recorded_state = _text(existing.get("state"))
+            return "", [
+                Diagnostic(
+                    "RELEASE.IMMUTABLE",
+                    "error",
+                    subject=release_id,
+                    hint=(
+                        f"release {release_id} is {recorded_state}; a Release that has"
+                        " left published is history and is never republished — publish a"
+                        " new id (R7.2)"
+                    ),
+                )
+            ]
         stored = target.read_text(encoding="utf-8") if target.exists() else ""
         if stored and stored != text:
             return "", [
@@ -646,7 +480,7 @@ def publish(
                 return "", _sorted(problems)
         return relative, []
 
-    diagnostics = _gate(facts, payload, durable_outputs, base)
+    diagnostics = _gate(facts, payload, durable_outputs)
     if diagnostics:
         return "", diagnostics
 
@@ -655,6 +489,169 @@ def publish(
     if problems:
         return "", _sorted(problems)
     return relative, []
+
+
+# --- supersede --------------------------------------------------------------
+
+
+def _release_index(facts: validate.Facts) -> dict[str, Mapping[str, Any]]:
+    """Map every declared Release id to its ``[[release]]`` entry."""
+    return {
+        _text(entry.get("id")): entry
+        for entry in facts.entries("release")
+        if _text(entry.get("id"))
+    }
+
+
+def _known_ids(index: Mapping[str, Any]) -> str:
+    """Return the declared Release ids as a hint fragment."""
+    return ", ".join(sorted(index)) or "none declared"
+
+
+def _supersede_diagnostics(
+    facts: validate.Facts, release_id: str, by: str
+) -> list[Diagnostic]:
+    """Every reason ``release_id`` may not be superseded by ``by``."""
+    index = _release_index(facts)
+    known = _known_ids(index)
+    diagnostics: list[Diagnostic] = []
+
+    target = index.get(release_id)
+    if target is None:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=release_id,
+                hint=(
+                    f"release {release_id!r} is not declared in the manifest ({known});"
+                    " supersede names a Release that exists (PRD §8)"
+                ),
+            )
+        )
+    else:
+        state = _text(target.get("state"))
+        if not can_transition("release", state, SUPERSEDED):
+            diagnostics.append(
+                Diagnostic(
+                    "RELEASE.NOT_PUBLISHED",
+                    "error",
+                    subject=release_id,
+                    hint=(
+                        f"release {release_id} is {state or 'in no state'}; only a"
+                        " published Release is superseded, and a superseded or retracted"
+                        " one is never edited again (PRD §6.3, R7.2)"
+                    ),
+                )
+            )
+
+    if not by:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.SUPERSEDE_BY",
+                "error",
+                subject=release_id,
+                hint=(
+                    "supersede needs --by naming the published successor Release"
+                    " (PRD §6.3, R7.2)"
+                ),
+            )
+        )
+    elif by == release_id:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.SUPERSEDE_SELF",
+                "error",
+                subject=release_id,
+                hint=(
+                    f"release {release_id} cannot supersede itself; name the successor"
+                    " Release (PRD §6.3)"
+                ),
+            )
+        )
+    elif by not in index:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=by,
+                hint=(
+                    f"--by names {by!r}, which the manifest does not declare as a Release"
+                    f" ({known}); publish the successor before superseding (PRD §8)"
+                ),
+            )
+        )
+    else:
+        successor_state = _text(index[by].get("state"))
+        if successor_state != PUBLISHED:
+            diagnostics.append(
+                Diagnostic(
+                    "RELEASE.NOT_PUBLISHED",
+                    "error",
+                    subject=by,
+                    hint=(
+                        f"--by names release {by}, which is"
+                        f" {successor_state or 'in no state'}; the successor must be a"
+                        " published Release (PRD §6.3, R7.2)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+def supersede(
+    root: str | Path, release_id: str, *, by: str = ""
+) -> tuple[str, list[Diagnostic]]:
+    """Mark a published Release superseded by a published successor.
+
+    Returns ``("superseded", [])`` when the transition happened and
+    ``("", diagnostics)`` when it was refused. Only the manifest's
+    ``[[release]]`` entry moves — its state becomes ``superseded`` and it
+    records ``superseded_by`` — while both artifacts stay byte-identical
+    (R7.2).
+    """
+    base = Path(root)
+    release_id = _text(release_id)
+    by = _text(by)
+    if not release_id:
+        return "", [
+            Diagnostic(
+                "RELEASE.ID",
+                "error",
+                subject="",
+                hint="a Release needs an id; the artifact is releases/<id>.json",
+            )
+        ]
+
+    facts, problems = validate.load_facts(base)
+    if facts is None:
+        return "", _sorted(problems)
+    shape_errors = [diagnostic for diagnostic in problems if diagnostic.is_error]
+    if shape_errors:
+        return "", _sorted(shape_errors)
+
+    document, load_problems = manifest.load(base / MANIFEST_NAME)
+    if document is None:
+        return "", _sorted(load_problems)
+
+    diagnostics = _supersede_diagnostics(facts, release_id, by)
+    if diagnostics:
+        return "", _sorted(diagnostics)
+
+    entry = _index_entry(document, release_id)
+    if entry is None:
+        return "", [
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=release_id,
+                hint=f"release {release_id!r} is not declared in the manifest",
+            )
+        ]
+    entry["state"] = SUPERSEDED
+    entry["superseded_by"] = by
+    manifest.dump(document, base / MANIFEST_NAME)
+    return SUPERSEDED, []
 
 
 # --- retire -----------------------------------------------------------------

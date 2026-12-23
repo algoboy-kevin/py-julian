@@ -33,6 +33,12 @@ path    = "data/raw_5d"     # relative to the pin's DATASET root
 dataset = "raw"             # absent -> the implicit self dataset
 ```
 
+The pin's `path` is relative to its dataset root: the study repository for `self`, the resolved
+dataset checkout otherwise (S17). A dataset repository scaffolded by `data init` keeps one directory
+per pin under `data/`, so a pin on it spells the whole path from that repository's root
+(`path = "data/raw_5d/bars-1m.parquet"`), and the adopted checkout is that root — never a
+subdirectory of it.
+
 Deliberate omissions, each for one reason:
 
 - **No pin-level `revision`.** The dataset's revision is the revision. A pin that could carry
@@ -54,10 +60,21 @@ dataset root — and a manifest written before this contract needs no migration.
 |---|---|---|
 | `DS.UNKNOWN` | error | a pin names a dataset id no `[[dataset]]` declares |
 | `DS.DUP_ID` | error | two `[[dataset]]` entries share an id |
+| `DS.DECLARE` | error | `dataset add` was given an id that is empty, is not `[a-z0-9_-]+`, or is the reserved `self` |
 | `DS.ROLE` | error | `role` is not one of the three values |
 | `DS.IDENTITY` | error | `repo` is empty, or is an absolute path |
 | `DS.REMOTE_DERIVED` | error | a pin sets both `dataset` and `remote` |
 | `DS.REVISION_UNRECORDED` | warning | a captured dataset has an empty `revision` |
+
+## Writing a declaration
+
+`julian dataset add <id> --repo <identity> --role <role> [--revision <commit>] --visibility
+<visibility>` writes one `[[dataset]]` entry through `manifest.array_of_tables` and the atomic
+dump; no study hand-edits the manifest to declare a dataset. The candidate document is put through
+the shape and declaration validators `check` runs before the dump, so a declaration that would
+fail `check` is refused with the same `DS.*`/`MANIFEST.*` code and the manifest keeps its bytes.
+An omitted `--revision` is written empty and reported as `DS.REVISION_UNRECORDED`; `self` is never
+written to the file.
 
 ## Composition
 

@@ -19,6 +19,7 @@ VERBS = (
     "init",
     "new",
     "freeze",
+    "claim",
     "probe",
     "pin",
     "run",
@@ -33,9 +34,11 @@ VERBS = (
     "attach",
     "alias",
     "version",
-    # PRD §9's dataset group: status, fetch, adopt and init are implemented
-    # (S16-S20) and tested in their own files.
+    # PRD §9's dataset and data groups: dataset add (S16) and data status,
+    # fetch, adopt and init (S16-S20) are implemented and tested in their own files.
     "data",
+    "dataset",
+    "handover",
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
@@ -48,17 +51,11 @@ VERBS = (
 #: ``tests/test_release_retire.py``; ``catalog``, ``adopt`` and ``alias`` are
 #: implemented (W8) and are tested in ``tests/test_catalog_adopt.py``.
 #:
-#: No verb remains a stub: ``attach`` is wired (T13). Removed rows from
-#: ``STUBS`` and ``CARDS`` below are offset here so line 185 stays pinned.
-#: R10.2's evidence quotes the assertion inside
-#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number.
-#: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
-#: empty table and this offset stay so the pointer does not move when the
-#: next stub lands. The rows removed above are ``attach`` only.
-#:
-#:
-#:
-#:
+#: No verb remains a stub: ``attach`` is wired (T13). ``STUBS`` is empty because
+#: every verb in ``VERBS`` is implemented; the empty table and this offset stay
+#: so the pointer does not move when the next stub lands. Removed rows from
+#: ``STUBS`` and ``CARDS`` are offset here so R10.2's cited assertion inside
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` stays on its line.
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -84,10 +81,13 @@ GROUP_SUBS = {
         "doc",
     ),
     "probe": ("confirm", "refute"),
+    "claim": ("diff", "supersede"),
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify", "hash"),
-    "release": ("publish",),
+    "release": ("publish", "supersede"),
     "data": ("status", "fetch", "adopt", "init"),
+    "dataset": ("add",),
+    "handover": ("touch",),
 }
 
 SYNC_EXPECTED = (
@@ -198,6 +198,7 @@ IMPLEMENTED = {
     "new",
     "pin",
     "freeze",
+    "claim",
     "probe",
     "run",
     "check",
@@ -211,6 +212,8 @@ IMPLEMENTED = {
     "alias",
     "attach",
     "data",
+    "dataset",
+    "handover",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)
