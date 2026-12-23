@@ -6,7 +6,8 @@ implemented exits 2 and names the kanban card that implements it, so nothing
 here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
-``data`` group (``status``, ``fetch``, ``adopt`` and ``init``, S16-S20) and the
+``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
+``adopt`` and ``init``, S16-S20) and the
 read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
@@ -563,6 +564,13 @@ def _pin_report(verb: str, diagnostics) -> None:
     default="",
     help="Working-format member; record the digest pair with --format-archive.",
 )
+@click.option(
+    "--replace",
+    "replace",
+    is_flag=True,
+    default=False,
+    help="Re-record an existing pin against the current bytes instead of refusing it.",
+)
 def add(
     name: str,
     paths,
@@ -574,6 +582,7 @@ def add(
     data_root: str | None,
     format_archive: str,
     format_working: str,
+    replace: bool,
 ) -> None:
     """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
     from julian import pins
@@ -591,9 +600,11 @@ def add(
         format_working=format_working,
         dataset=dataset,
         data_root=data_root,
+        replace=replace,
     )
     _pin_report("pin add", diagnostics)
-    click.echo(f"{name} recorded in RESEARCH.toml")
+    done = "replaced" if replace else "recorded"
+    click.echo(f"{name} {done} in RESEARCH.toml")
 
 
 @pin.command(name="verify")
@@ -659,6 +670,76 @@ def gaps(name: str) -> None:
     _pin_report("pin gaps", diagnostics)
     if not diagnostics:
         click.echo(f"{name}: complete, present and verified")
+
+
+#: The dataset roles and visibilities S16 names. Mirrors ``julian.pins``; kept
+#: literal here so importing the CLI stays cheap.
+DATASET_ROLES = ("captured", "derived", "reference")
+DATASET_VISIBILITIES = ("public", "private")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def dataset(ctx: click.Context) -> None:
+    """Declare the datasets a study reads from (S16)."""
+    if ctx.invoked_subcommand is None:
+        click.echo("dataset: a subcommand is required: add", err=True)
+        raise SystemExit(2)
+
+
+@dataset.command(name="add")
+@click.argument("dataset_id")
+@click.option(
+    "--repo",
+    required=True,
+    help="Repository identity, e.g. hf:owner/name; never a path.",
+)
+@click.option(
+    "--role",
+    required=True,
+    type=click.Choice(DATASET_ROLES),
+    help="What the dataset is to this study.",
+)
+@click.option(
+    "--revision",
+    default="",
+    help="Tag, branch or commit the bytes were captured at; empty records none yet.",
+)
+@click.option(
+    "--visibility",
+    required=True,
+    type=click.Choice(DATASET_VISIBILITIES),
+    help="Who may read the dataset repository.",
+)
+def dataset_add(
+    dataset_id: str, repo: str, role: str, revision: str, visibility: str
+) -> None:
+    """Write one ``[[dataset]]`` entry into RESEARCH.toml (S16).
+
+    The entry goes through the same shape and declaration validators ``check``
+    runs, so a declaration that would fail ``check`` is refused with the same
+    code and the manifest keeps its bytes. An empty ``--revision`` is written
+    as given and reported as ``DS.REVISION_UNRECORDED``.
+    """
+    from julian import pins
+
+    root = _claims_root("dataset add")
+    diagnostics = pins.declare(
+        root,
+        dataset_id,
+        repo=repo,
+        role=role,
+        revision=revision,
+        visibility=visibility,
+    )
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    ident = dataset_id.strip()
+    click.echo(f"dataset {ident} declared in RESEARCH.toml")
+    click.echo(
+        f"next: julian pin add <name> --dataset {ident} --path <member path"
+        " relative to the dataset root>"
+    )
 
 
 # --- data: where a dataset lives on this machine (S17), and the one fetch --

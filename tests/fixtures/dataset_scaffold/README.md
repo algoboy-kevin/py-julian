@@ -42,6 +42,10 @@ pre-filled from the study's record. `.gitattributes` in this repository already 
 filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
 in.
 
+The study's pin paths are relative to this repository's root, so a pin on this dataset spells the
+whole path from here — `data/<pin>/<member>`, e.g. `data/raw_5d/<member>` — and `julian data adopt raw
+<path>` points at this directory, never at a subdirectory of it.
+
 The card deliberately carries no `size_categories`: julian does not know the dataset's size class,
 and the Hub accepts only its own values. Add one yourself once it is known — `n<1K`, `1K<n<10K`,
 `10K<n<100K`, `100K<n<1M`, `1M<n<10M` or `n>10M`.
