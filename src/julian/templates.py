@@ -1235,6 +1235,7 @@ def dataset_card_text(
         )
 
     where = f"at revision `{revision}`" if revision else "whose revision the study does not record"
+    example = f"data/{pins[0]['name']}/<member>" if pins else "data/<pin>/<member>"
     rows = "".join(
         f"| {pin['name']} | {len(pin['members'])} | {pin['size']} | {pin['sha256'] or 'unrecorded'} |\n"
         for pin in pins
@@ -1259,6 +1260,10 @@ julian writes one directory under `data/` per pin, each with a `MANIFEST.json` t
 pre-filled from the study's record. `.gitattributes` in this repository already declares the LFS
 filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
 in.
+
+The study's pin paths are relative to this repository's root, so a pin on this dataset spells the
+whole path from here — `data/<pin>/<member>`, e.g. `{example}` — and `julian data adopt {dataset_id}
+<path>` points at this directory, never at a subdirectory of it.
 
 The card deliberately carries no `size_categories`: julian does not know the dataset's size class,
 and the Hub accepts only its own values. Add one yourself once it is known — `n<1K`, `1K<n<10K`,

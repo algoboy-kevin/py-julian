@@ -909,12 +909,17 @@ def _tier_name(rank: int) -> str:
 # --- rule 7: release and retirement ----------------------------------------
 
 
+def _pin_remote(entry: Mapping[str, Any], facts: Facts) -> str:
+    """The remote a pin's bytes can be read at: recorded, or derived from its dataset."""
+    return pins.remote_for(entry, facts.manifest)[0]
+
+
 def _pin_verified(entry: Mapping[str, Any], facts: Facts) -> bool:
     """True when a pin's remote copy is verified and its bytes still match."""
     name = _text(entry.get("name"))
     if facts.pin_checks.get(name) in (PIN_MISMATCH, PIN_MISSING, PIN_LFS_POINTER):
         return False
-    return _flag(entry.get("verified")) and bool(_text(entry.get("remote")))
+    return _flag(entry.get("verified")) and bool(_pin_remote(entry, facts))
 
 
 def _release_pins(

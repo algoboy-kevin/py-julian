@@ -58,6 +58,14 @@ criteria:
     state: passed
     evidence: '"assert str(checkout.resolve()) in result.output" -- tests/test_datasets.py:881'
     evidence_level: unit
+  - id: R12.7
+    text: >-
+      Given a dataset whose pins record member paths, when `julian data adopt` is pointed at a
+      directory that holds none of those paths, then DS.ADOPT is reported naming the dataset and an
+      example member path, the mapping is not recorded, and an existing adoption is kept.
+    state: passed
+    evidence: '"assert _codes(findings) == ["DS.ADOPT"]" -- tests/test_datasets.py:1154'
+    evidence_level: integration
 body: |
   Resolution order: an explicit --data-root wins and fails hard; then the data home
   ($JULIAN_DATA_HOME/datasets/<owner>/<name>/<commit>/); then a sibling checkout ../<name>/.
