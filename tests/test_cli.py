@@ -84,7 +84,7 @@ GROUP_SUBS = {
     "probe": ("confirm", "refute"),
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
-    "release": ("publish",),
+    "release": ("publish", "supersede"),
     "data": ("status", "fetch", "adopt", "init"),
     "dataset": ("add",),
     "handover": ("touch",),

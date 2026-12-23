@@ -1012,6 +1012,45 @@ def _release_pins(
     return scope
 
 
+def _latest_published_release(facts: Facts) -> Mapping[str, Any] | None:
+    """The newest published Release by ``at``, or ``None`` when none is published."""
+    epoch = _dt.datetime.min.replace(tzinfo=_dt.timezone.utc)
+    best: Mapping[str, Any] | None = None
+    best_key: tuple[_dt.datetime, int] | None = None
+    for index, release in enumerate(facts.entries("release")):
+        if _text(release.get("state")) != "published" or not _text(release.get("id")):
+            continue
+        key = (_parse_moment(release.get("at")) or epoch, index)
+        if best_key is None or key >= best_key:
+            best_key = key
+            best = release
+    return best
+
+
+def _readme_drift_diagnostics(facts: Facts) -> list[Diagnostic]:
+    """``RELEASE.README_DRIFT`` — the working README differs from the latest Release."""
+    release = _latest_published_release(facts)
+    if release is None:
+        return []
+    release_id = _text(release.get("id"))
+    recorded = _text(release.get("readme_sha256"))
+    current = readme.digest(facts.readme)
+    if not recorded or recorded == current:
+        return []
+    return [
+        Diagnostic(
+            "RELEASE.README_DRIFT",
+            "warn",
+            subject=release_id,
+            hint=(
+                f"release {release_id} recorded readme_sha256 {recorded}, but README.md"
+                f" now hashes to {current}; publish a new Release to record the current"
+                " front page, or restore the README as published (PRD §7, §8)"
+            ),
+        )
+    ]
+
+
 def _rule_releases(facts: Facts) -> list[Diagnostic]:
     """Rule 7 — durable, digest-verified promotion.
 
@@ -1109,6 +1148,8 @@ def _rule_releases(facts: Facts) -> list[Diagnostic]:
                         ),
                     )
                 )
+
+    diagnostics.extend(_readme_drift_diagnostics(facts))
 
     if _text(facts.manifest.get("thesis")) == "retired":
         thesis_id = _text(facts.manifest.get("id")) or "thesis"
