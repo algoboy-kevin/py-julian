@@ -37,4 +37,16 @@ criteria:
     state: passed
     evidence: '"assert _codes(problems) == ["PIN.RELEASED"]" -- tests/test_pins.py:1387'
     evidence_level: unit
+  - id: R3.5
+    text: >-
+      Given a pin recorded `complete = true` whose `.json` member manifest declares gaps (or
+      `complete = false`), when the repository is checked, then PIN.SOURCE_INCOMPLETE warns naming the
+      pin and a member; a gap file is recorded with `julian pin add --gaps <file>` (or
+      `julian pin gaps <name> --record <file>`, which leaves the fingerprint, verified and replicated
+      untouched), the gap lines render `<start>/<end> <channel> [<kind>] [open-ended]`, `complete`
+      follows the list, a malformed file is PIN.GAPS_FILE and an unrecorded or published-Release
+      snapshotted pin is PIN.UNKNOWN / PIN.RELEASED with the manifest byte-identical.
+    state: passed
+    evidence: '"assert "PIN.SOURCE_INCOMPLETE day_capture:" in result.output" -- tests/test_check_doctor.py:143'
+    evidence_level: integration
 body: ''
