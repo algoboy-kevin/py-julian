@@ -30,7 +30,7 @@ HEAVY_MODULES = (
 PRD_VERBS = frozenset(
     """
     init new freeze probe pin run check doctor gate release retire reopen catalog
-    adopt attach alias version data dataset handover claim
+    adopt attach alias version data dataset handover claim verdict
     """.split()
 )
 
@@ -165,4 +165,19 @@ def test_claim_subcommands_are_closed() -> None:
     assert wired == PRD_CLAIM_VERBS, (
         f"the claim group wires {sorted(wired)}; PRD §9 names"
         f" {sorted(PRD_CLAIM_VERBS)}"
+    )
+
+
+#: The `verdict` group's verbs, exactly: `test_surface_is_closed` sees top-level
+#: names only, so the group needs its own closed set the way `claim` does.
+PRD_VERDICT_VERBS = frozenset({"accept"})
+
+
+def test_verdict_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["verdict"], "commands", None)
+    assert commands is not None, "`verdict` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_VERDICT_VERBS, (
+        f"the verdict group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_VERDICT_VERBS)}"
     )
