@@ -76,6 +76,8 @@ __all__ = [
     "PIN_LFS_POINTER",
     "PIN_LOCAL_ABSENT",
     "load_facts",
+    "protocol_path",
+    "load_protocol",
     "evaluate",
     "check",
     "check_report",
@@ -2188,8 +2190,8 @@ def _parse_moment(value: Any) -> _dt.datetime | None:
     return moment.astimezone(_dt.timezone.utc)
 
 
-def _load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any] | None:
-    """Find and parse a Claim's protocol file under ``notes/``.
+def protocol_path(base: Path, claim_id: str, revision: Any) -> Path | None:
+    """The protocol file a Claim revision's digest is re-derived from, or ``None``.
 
     The schema records the protocol *digest*, not its body, so the body lives in
     ``notes/``. The convention is ``protocol-<claim>-rev<rev>.json``; a draft
@@ -2209,10 +2211,16 @@ def _load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any
             candidates = sorted(notes.glob(f"protocol-{slug}-*.json"))
         except OSError:
             candidates = []
-    if len(candidates) != 1:
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def load_protocol(base: Path, claim_id: str, revision: Any) -> Mapping[str, Any] | None:
+    """Parse the protocol file :func:`protocol_path` names; ``None`` when absent or not a mapping."""
+    path = protocol_path(base, claim_id, revision)
+    if path is None:
         return None
     try:
-        value = json.loads(candidates[0].read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, Mapping) else None
@@ -2332,7 +2340,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         claim_id = _text(entry.get("id"))
         if not claim_id:
             continue
-        protocol = _load_protocol(base, claim_id, entry.get("rev"))
+        protocol = load_protocol(base, claim_id, entry.get("rev"))
         if protocol is not None:
             protocols[claim_ref_key(claim_id, entry.get("rev"))] = protocol
 

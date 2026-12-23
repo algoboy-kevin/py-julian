@@ -19,6 +19,7 @@ VERBS = (
     "init",
     "new",
     "freeze",
+    "claim",
     "probe",
     "pin",
     "run",
@@ -50,13 +51,11 @@ VERBS = (
 #: ``tests/test_release_retire.py``; ``catalog``, ``adopt`` and ``alias`` are
 #: implemented (W8) and are tested in ``tests/test_catalog_adopt.py``.
 #:
-#: No verb remains a stub: ``attach`` is wired (T13). Removed rows from
-#: ``STUBS`` and ``CARDS`` below are offset here so line 185 stays pinned.
-#: R10.2's evidence quotes the assertion inside
-#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number.
-#: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
-#: empty table and this offset stay so the pointer does not move when the
-#: next stub lands. The rows removed above are ``attach`` only.
+#: No verb remains a stub: ``attach`` is wired (T13). ``STUBS`` is empty because
+#: every verb in ``VERBS`` is implemented; the empty table and this offset stay
+#: so the pointer does not move when the next stub lands. Removed rows from
+#: ``STUBS`` and ``CARDS`` are offset here so R10.2's cited assertion inside
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` stays on its line.
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -82,6 +81,7 @@ GROUP_SUBS = {
         "doc",
     ),
     "probe": ("confirm", "refute"),
+    "claim": ("diff", "supersede"),
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
     "release": ("publish", "supersede"),
@@ -198,6 +198,7 @@ IMPLEMENTED = {
     "new",
     "pin",
     "freeze",
+    "claim",
     "probe",
     "run",
     "check",

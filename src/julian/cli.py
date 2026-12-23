@@ -7,8 +7,8 @@ here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
 ``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
-``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4) and the
-read-only ``gate`` — and adding another is a PRD change, not a
+``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4), the ``claim`` group (``supersede``, ``diff``, R2.4) and
+the read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
 have no verb at all.
@@ -205,6 +205,9 @@ def _spawn(
     name: str = "",
     run_class: str = "exploratory",
     dependency_kind: str = "release",
+    ident: str = "",
+    revision: int = 1,
+    supersedes: str = "",
 ) -> None:
     """Spawn one object with the next free id (PRD §9)."""
     from julian import manifest, templates
@@ -232,7 +235,7 @@ def _spawn(
         array_name = templates.MANIFEST_KINDS[kind]
         used = templates.used_ids(manifest.array_of_tables(doc, array_name), kind)
         # A pin is named, not numbered: `new pin --name capture` is its id.
-        ident = (
+        ident = ident or (
             name or "TODO_name"
             if kind == "pin"
             else templates.next_kind_id(kind, used)
@@ -244,6 +247,8 @@ def _spawn(
             created=created,
             name=name,
             dependency_kind=dependency_kind,
+            revision=revision,
+            supersedes=supersedes,
         )
         # Append the stub, re-parse the whole file and rewrite it through the
         # tomlkit seam, so the scaffold's comments and key order survive. A
@@ -259,7 +264,8 @@ def _spawn(
                 click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
             raise SystemExit(2)
         manifest.dump(updated, path)
-        click.echo(f"{ident} ({kind}) added to RESEARCH.toml")
+        label = f"{ident}@rev{revision}" if revision != 1 else ident
+        click.echo(f"{label} ({kind}) added to RESEARCH.toml")
         return
 
     ident = templates.next_kind_id(kind, _existing_file_ids(root, kind))
@@ -290,9 +296,38 @@ def new(ctx: click.Context) -> None:
 
 @new.command(name="claim")
 @click.option("--title", default="", help="One falsifiable sentence (the statement).")
-def new_claim(title: str) -> None:
-    """Spawn a Claim, next free id."""
-    _spawn("claim", title=title)
+@click.option(
+    "--rev",
+    "revision_ref",
+    default="",
+    help="Mint the next revision of an existing claim, e.g. C1@rev2.",
+)
+@click.option(
+    "--supersedes",
+    "supersedes_ref",
+    default="",
+    help="The revision the new one replaces, e.g. C1@rev1; derives id and number.",
+)
+def new_claim(title: str, revision_ref: str, supersedes_ref: str) -> None:
+    """Spawn a Claim, next free id, or the next revision of an existing one."""
+    if not (revision_ref or supersedes_ref):
+        _spawn("claim", title=title)
+        return
+    from julian import claims
+
+    root = _repo_root()
+    plan, diagnostics = claims.plan_revision(root, revision_ref, supersedes_ref)
+    if diagnostics or plan is None:
+        for diagnostic in diagnostics:
+            click.echo(f"new: {diagnostic.code}: {diagnostic.hint}", err=True)
+        raise SystemExit(2)
+    _spawn(
+        "claim",
+        title=title,
+        ident=plan.claim_id,
+        revision=plan.rev,
+        supersedes=plan.supersedes,
+    )
 
 
 @new.command(name="probe")
@@ -428,6 +463,42 @@ def freeze(claim: str, protocol_path: str) -> None:
     diagnostics = claims.freeze(root, claim, protocol_path or None)
     _claims_report("freeze", diagnostics)
     click.echo(f"{claim} frozen")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def claim(ctx: click.Context) -> None:
+    """Inspect a Claim's revisions, or move the one it replaces to superseded."""
+    if ctx.invoked_subcommand is None:
+        click.echo("claim: a subcommand is required: diff, supersede", err=True)
+        raise SystemExit(2)
+
+
+@claim.command()
+@click.argument("claim", metavar="CLAIM@REV")
+def supersede(claim: str) -> None:
+    """Move a frozen or adjudicated revision to superseded; its anchor stays resolvable."""
+    from julian import claims
+
+    root = _claims_root("claim supersede")
+    diagnostics = claims.supersede(root, claim)
+    _claims_report("claim supersede", diagnostics)
+    click.echo(f"{claim} superseded")
+
+
+@claim.command()
+@click.argument("before", metavar="CLAIM@REV")
+@click.argument("after", metavar="CLAIM@REV")
+def diff(before: str, after: str) -> None:
+    """Show what changed between two revisions: every field and the protocol JSON."""
+    from julian import claims
+
+    root = _claims_root("claim diff")
+    change, diagnostics = claims.diff(root, before, after)
+    _claims_report("claim diff", diagnostics)
+    if change is not None:
+        for line in change.lines():
+            click.echo(line)
 
 
 @main.group(invoke_without_command=True)
