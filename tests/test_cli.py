@@ -40,6 +40,7 @@ VERBS = (
     "data",
     "dataset",
     "handover",
+    "readme",
 )
 
 #: ``STUBS`` lists unimplemented verbs and the card that owns each; it is empty
@@ -48,13 +49,12 @@ VERBS = (
 #: test_claims_probes), ``pin`` (test_pins), ``run``, ``check``, ``doctor``,
 #: ``gate`` (test_check_doctor), ``release``, ``retire``, ``reopen``
 #: (test_release_retire), ``catalog``, ``adopt``, ``alias`` (test_catalog_adopt),
-#: ``data``, ``dataset`` (test_datasets), ``attach`` (test_attach) and
-#: ``handover`` (test_handover).
-#:
-#: No verb remains a stub: ``attach`` is wired (T13). The empty table and this
-#: offset stay so the pointer does not move when the next stub lands; the rows
-#: removed from ``STUBS`` and ``CARDS`` are offset here so R10.2's cited
-#: assertion in ``test_unimplemented_verbs_fail_closed_with_their_card`` stays on its line.
+#: ``data``, ``dataset`` (test_datasets), ``attach`` (test_attach), ``handover``
+#: (test_handover) and ``readme`` (test_readme_scaffold). No verb remains a stub:
+#: ``attach`` is wired (T13). The empty table and this offset stay so the pointer
+#: does not move when the next stub lands; the rows removed from ``STUBS`` and
+#: ``CARDS`` are offset here so R10.2's cited assertion in
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` stays on its line.
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -215,6 +215,7 @@ IMPLEMENTED = {
     "data",
     "dataset",
     "handover",
+    "readme",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

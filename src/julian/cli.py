@@ -2346,6 +2346,75 @@ def doctor(as_json: bool) -> None:
         raise SystemExit(2)
 
 
+@main.command(name="readme")
+@click.option(
+    "--stage",
+    "stage_name",
+    type=click.Choice(["exploring", "active", "pivoted", "concluded", "retired"]),
+    default=None,
+    help="Stage to render (default: the manifest's thesis state).",
+)
+@click.option(
+    "--write",
+    "write",
+    is_flag=True,
+    default=False,
+    help="Replace README.md with the skeleton; without it the skeleton goes to stdout.",
+)
+def readme_stage(stage_name: str | None, write: bool) -> None:
+    """Render the README section skeleton for a thesis stage (PRD §7).
+
+    Prints the headings and order the stage requires — the set `julian check`
+    demands — with a placeholder line per section. `--stage` defaults to the
+    manifest's thesis state; `pivoted` renders the active section set. `--write`
+    replaces README.md with the skeleton and keeps its existing front-matter
+    block; without it nothing is written. Exit 0, or 2 on a refusal.
+    """
+    from julian import manifest, readme as readme_rules, templates
+
+    root = _claims_root("readme")
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    if document is None:
+        for diagnostic in problems:
+            click.echo(f"readme: {diagnostic.code}: {diagnostic.hint}", err=True)
+        raise SystemExit(2)
+
+    thesis = str(document.get("thesis") or "").strip()
+    requested = stage_name or thesis
+    stage = readme_rules.STAGE_BY_THESIS.get(requested)
+    if stage is None:
+        click.echo(
+            f"readme: no README stage for {requested!r}; expected one of "
+            + ", ".join(readme_rules.STAGE_BY_THESIS),
+            err=True,
+        )
+        raise SystemExit(2)
+
+    readme_path = root / "README.md"
+    existing = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
+    host_table = document.get("host")
+    host = str(host_table.get("mode") or "").strip() if hasattr(host_table, "get") else ""
+    text = templates.stage_readme_text(
+        stage=stage,
+        slug=str(document.get("slug") or "").strip(),
+        title=str(document.get("title") or "").strip(),
+        host=host,
+        res_id=str(document.get("id") or "").strip(),
+        created=str(document.get("created") or "").strip() or templates.created_today(),
+        existing=existing,
+    )
+    if not write:
+        click.echo(text, nl=False)
+        return
+    try:
+        with readme_path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except OSError as exc:
+        click.echo(f"readme: writing {readme_path} failed: {exc}", err=True)
+        raise SystemExit(2)
+    click.echo(f"README.md written: stage {stage}")
+
+
 @main.command()
 @click.argument("transition", type=click.Choice(list(GATE_TRANSITIONS)))
 @click.argument("object", required=False, default=None)
