@@ -19,4 +19,13 @@ criteria:
     state: passed
     evidence: '"assert "RELEASE.IMMUTABLE" in _codes(diagnostics)" -- tests/test_release_retire.py:208'
     evidence_level: integration
+  - id: R7.3
+    text: >-
+      Given a repository with no [[release]] entry yet whose prospective Release would be refused at
+      publish, when `julian gate release` runs, then it reports the same blocking code and exits
+      non-zero instead of passing; the gate and `release publish` judge one gate
+      (validate.prospective_release + validate.release_gate).
+    state: passed
+    evidence: '"assert gated.exit_code == 2" -- tests/test_release_retire.py:797'
+    evidence_level: integration
 body: ''
