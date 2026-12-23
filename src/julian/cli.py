@@ -620,16 +620,28 @@ def add(
     ),
 )
 @click.option(
+    "--revision",
+    default="",
+    help=(
+        "Revision an hf: remote is read at for this call, never recorded; default:"
+        " the pin's dataset revision, else the study HEAD."
+    ),
+)
+@click.option(
     "--data-root",
     "data_root",
     default=None,
     help="Explicit dataset root for this call; it never falls through to another root.",
 )
-def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
+def pin_verify(
+    name: str, check_remote: bool, revision: str, data_root: str | None
+) -> None:
     """Verify parents and local and remote bytes; a remote match records the flags."""
     from julian import pins
     from julian.model import Diagnostic
 
+    if revision and not check_remote:
+        raise click.UsageError("--revision needs --remote")
     root = _pin_root()
     dataset_root, _, findings = pins.resolve_pin(root, name, data_root=data_root)
     if dataset_root is None:
@@ -653,7 +665,13 @@ def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
     for finding in findings:
         if not finding.is_error:
             _pin_report("pin verify", [finding])
-    diagnostics = pins.verify(root, name, remote=check_remote, dataset_root=dataset_root)
+    diagnostics = pins.verify(
+        root,
+        name,
+        remote=check_remote,
+        dataset_root=dataset_root,
+        revision=revision,
+    )
     _pin_report("pin verify", diagnostics)
     where = "local and remote digests match" if check_remote else "local digests match"
     click.echo(f"{name} verified: {where} at {dataset_root}")

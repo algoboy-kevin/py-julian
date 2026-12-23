@@ -1470,3 +1470,108 @@ def test_cli_pin_add_replace_re_records_and_reports(
     )
     assert unknown.exit_code == 2
     assert "PIN.UNKNOWN" in _stderr(unknown)
+
+
+
+def test_remote_without_a_revision_hint_names_the_revision_flag(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A recorded hf: remote with no revision to read says how to name one."""
+    root = _copy(tmp_path)
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "")
+    before = _manifest_bytes(root)
+
+    diagnostics = pins.verify(root, "tape_raw", lister=lambda remote, rev: [], remote=True)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert "--revision" in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_explicit_revision_reads_a_recorded_remote_there_not_at_study_head(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A recorded remote outside the study reads at the revision given, not HEAD."""
+    root = _copy(tmp_path)
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [] and document is not None
+    for entry in document["data"]:
+        if entry["name"] == "tape_raw":
+            entry["replicated"] = False
+            entry["verified"] = False
+    manifest.dump(document, root / "RESEARCH.toml")
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "abcdef1")
+    calls: list[tuple[str, str]] = []
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return _member_listing(root, list(TAPE_RAW_MEMBERS))
+
+    assert pins.verify(root, "tape_raw", lister=lister, revision="3f9c1ab") == []
+    assert calls == [("hf:owner/res-001-tape-queue/data/tape_raw/", "3f9c1ab")]
+    assert _entries(root)["tape_raw"]["verified"] is True
+
+
+def test_explicit_revision_overrides_the_dataset_revision(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """A pin on a declared dataset reads at --revision when the caller names one."""
+    root, _, members = _dataset_repo(tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return _member_listing(root, members)
+
+    assert pins.verify(root, "raw_pin", lister=lister, revision="9abcdef") == []
+    assert calls == [("hf:owner/data-repo/data/raw", "9abcdef")]
+
+
+def test_cli_pin_verify_remote_reads_at_the_revision_flag(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pin verify --remote --revision <sha>` reads the remote at that revision."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    seen: list[str] = []
+
+    def lister(remote: str, revision: str):
+        seen.append(revision)
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", lister)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--revision",
+            "9abcdef",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert seen == ["9abcdef"]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_refuses_revision_without_remote(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--revision", "9abcdef", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 2
+    assert "--remote" in _stderr(result)

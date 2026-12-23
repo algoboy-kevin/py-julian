@@ -849,3 +849,20 @@ def test_doctor_still_calls_one_claim_revision_declared_twice_a_duplicate() -> N
     diagnostics = validate.doctor(_facts(manifest=manifest))
 
     assert _subjects(diagnostics, "DOCTOR.DUPLICATE") == ["C1@rev2"]
+
+
+def test_unverified_remote_hint_names_the_revision_flag_and_the_dataset_fix() -> None:
+    """The hint names the fix that works, not only `pin verify --remote`."""
+    manifest = _manifest()
+    _entry(manifest, "data", "tape_1s", key="name")["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    hint = next(
+        diagnostic.hint
+        for diagnostic in diagnostics
+        if diagnostic.code == "PIN.REMOTE_UNVERIFIABLE"
+    )
+    assert "julian pin verify tape_1s --remote" in hint
+    assert "--revision" in hint
+    assert "julian dataset add" in hint
+    assert "julian data adopt" in hint
+    assert "--dataset" in hint
