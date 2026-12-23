@@ -7,7 +7,7 @@ here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
 ``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
-``adopt`` and ``init``, S16-S20) and the
+``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4) and the
 read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
@@ -2024,6 +2024,44 @@ def publish(release_id: str, durable_outputs: tuple[str, ...]) -> None:
     if _print_diagnostics(diagnostics):
         raise SystemExit(2)
     click.echo(artifact)
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def handover(ctx: click.Context) -> None:
+    """Record a refreshed Handover: the state document the release gate reads."""
+    if ctx.invoked_subcommand is None:
+        click.echo("handover: a subcommand is required: touch", err=True)
+        raise SystemExit(2)
+
+
+@handover.command()
+@click.option(
+    "--against",
+    "against",
+    default="",
+    metavar="ID",
+    help="Release the Handover is fresh against (default: the latest Release).",
+)
+def touch(against: str) -> None:
+    """Set [handover] updated = now (UTC) and fresh_against to the latest Release.
+
+    Writes the manifest's freshness record only: notes/HANDOVER.md is yours to
+    refresh. Prints the recorded pair and warns when this clock cannot postdate
+    the newest run. Exit 0, or 2 on a refusal.
+    """
+    from julian import handover as handovers
+
+    root = _claims_root("handover touch")
+    record, diagnostics = handovers.touch(root, against=against)
+    if not record:
+        _print_diagnostics(diagnostics)
+        raise SystemExit(2)
+    click.echo(
+        f"handover: updated {record['updated']}, "
+        f"fresh_against {record['fresh_against'] or 'none'}"
+    )
+    _print_diagnostics(diagnostics)
 
 
 @main.command()

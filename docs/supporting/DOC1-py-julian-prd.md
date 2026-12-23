@@ -447,6 +447,7 @@ release is edited after publication.
 | `doctor` | check plus unmanaged files, template drift, stale runs and handover, repo size, duplicate ids | 0 / 2 | none |
 | `release publish <id>` | gate on durability, digests, verdicts and README; write the immutable artifact locally | 0 / 2 | none |
 | `retire --reason` | gate on final Release and verified pins; mark read-only | 0 / 2 | none |
+| `handover touch` | record the state document's freshness: `updated` = now (UTC), `fresh_against` = the latest Release or `--against` | 0 / 2 | none |
 | `reopen <id>` | return a concluded or retired Thesis to active, appending history | 0 / 2 | none |
 | `catalog` | rebuild the derived index; report id collisions | 0 | none |
 | `attach` | metadata into the manifest | 0 / 2 | none |

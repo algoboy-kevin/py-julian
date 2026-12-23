@@ -37,6 +37,7 @@ VERBS = (
     # fetch, adopt and init (S16-S20) are implemented and tested in their own files.
     "data",
     "dataset",
+    "handover",
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
@@ -56,8 +57,6 @@ VERBS = (
 #: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
 #: empty table and this offset stay so the pointer does not move when the
 #: next stub lands. The rows removed above are ``attach`` only.
-#:
-#:
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -88,6 +87,7 @@ GROUP_SUBS = {
     "release": ("publish",),
     "data": ("status", "fetch", "adopt", "init"),
     "dataset": ("add",),
+    "handover": ("touch",),
 }
 
 SYNC_EXPECTED = (
@@ -212,6 +212,7 @@ IMPLEMENTED = {
     "attach",
     "data",
     "dataset",
+    "handover",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

@@ -1983,7 +1983,9 @@ def _handover_diagnostics(facts: Facts, severity: str) -> list[Diagnostic]:
             "DOC.HANDOVER_STALE",
             severity,
             subject=subject,
-            hint="; ".join(reasons) + ". Refresh notes/HANDOVER.md and record it (PRD §6.3).",
+            hint=readme.handover_stale_hint(
+                reasons, latest_release, newest_run, newest_id
+            ),
         )
     ]
 
