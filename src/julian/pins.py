@@ -42,6 +42,15 @@ ancestry reaches it is invalidated too. :func:`invalidated_pins` walks parents
 depth-first with a visited set, so a diamond is reported once, a grandparent is
 reached, and a loop terminates instead of recursing.
 
+A name is recorded once: :func:`add` refuses a second record with
+``PIN.EXISTS``. ``add(..., replace=True)`` re-records that pin against the
+current bytes — the entry keeps its position and comments, every field is
+re-derived, and ``verified``/``replicated`` reset because the fingerprint
+changed; the replace reports ``PIN.REPLACED`` and, when the fingerprint
+changed, one ``PIN.RUN_CITED`` per run citing the pin so those runs are
+re-checked. A pin a published Release snapshotted is refused (``PIN.RELEASED``):
+a Release is an immutable checkpoint (PRD §6.4 rule 7).
+
 A study that reads from more than one dataset declares them as ``[[dataset]]``
 tables (S16): an id, a repository identity, a role, a revision and a
 visibility. A pin names one with ``dataset = "<id>"``; a pin that names none is
@@ -54,10 +63,11 @@ Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
 ``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNVERIFIABLE``,
 ``PIN.REMOTE_AUTH``, ``PIN.REMOTE_NOT_FOUND``, ``PIN.UNKNOWN``, ``PIN.GAP``,
-``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
-``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
+``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``, ``PIN.RELEASED``, ``PIN.REPLACED``,
+``PIN.RUN_CITED``, ``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
 ``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
-``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT`` and ``DS.ADOPT``. Manifest problems keep
+``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT``, ``DS.DECLARE`` and ``DS.ADOPT``.
+Manifest problems keep
 ``MANIFEST.*`` and diagnostics from :mod:`julian.hashing` pass through.
 """
 
@@ -67,7 +77,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from julian import hashing, manifest
+from julian import hashing, manifest, runs
 from julian.model import Diagnostic
 
 __all__ = [
@@ -80,6 +90,7 @@ __all__ = [
     "add",
     "adopt",
     "adoptions",
+    "declare",
     "dataset_of",
     "dataset_members",
     "declaration_findings",
@@ -104,6 +115,15 @@ MANIFEST_NAME = "RESEARCH.toml"
 
 #: The array of tables that holds pins (PRD §8).
 DATA = "data"
+
+#: The array of tables that holds runs (PRD §8).
+RUN = "run"
+
+#: The array of tables that holds releases (PRD §8).
+RELEASE = "release"
+
+#: The state a Release is in once published; the pins it snapshotted are frozen.
+PUBLISHED = "published"
 
 #: The extra key that marks a pin invalidated. Append-only: a later write may
 #: add it, nothing in this module removes it.
@@ -136,6 +156,9 @@ DATASET_ROLES = ("captured", "derived", "reference")
 
 #: The visibility a declared dataset may take (S16).
 DATASET_VISIBILITIES = ("public", "private")
+
+#: The characters a dataset id is made of: S16's ``[a-z0-9_-]+``.
+DATASET_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
 #: The machine-local file that records adopted checkouts, under the data home.
 ADOPTED_FILE = "adopted.toml"
@@ -277,6 +300,83 @@ def declaration_findings(doc: Any) -> list[Diagnostic]:
                 )
             )
     return diagnostics
+
+
+def declare(
+    root: str | Path,
+    dataset_id: str,
+    *,
+    repo: str,
+    role: str,
+    revision: str = "",
+    visibility: str = "",
+) -> list[Diagnostic]:
+    """Record one ``[[dataset]]`` declaration in ``RESEARCH.toml`` (S16).
+
+    The entry is written through :func:`julian.manifest.array_of_tables` and
+    the atomic dump, and the candidate document is put through the shape and
+    declaration validators ``check`` runs before anything is written: a
+    declaration that would fail ``check`` is refused with the same code, and
+    the manifest keeps its bytes. An empty ``revision`` is written as given and
+    reported as ``DS.REVISION_UNRECORDED``.
+    """
+    base = Path(root).resolve()
+    ident = (dataset_id or "").strip()
+    if not ident:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=str(dataset_id),
+                hint="a dataset needs a non-empty id",
+            )
+        ]
+    if ident == SELF:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=(
+                    f"{SELF!r} is the study repository's own implicit dataset and is"
+                    " never written to the file (S16)"
+                ),
+            )
+        ]
+    if any(character not in DATASET_ID_CHARS for character in ident):
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=f"a dataset id is [a-z0-9_-]+ (S16); {ident!r} is not one",
+            )
+        ]
+
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+
+    entries = manifest.array_of_tables(doc, DATASET)
+    position = len(entries)
+    entries.append(
+        {
+            "id": ident,
+            "repo": (repo or "").strip(),
+            "role": (role or "").strip(),
+            "revision": (revision or "").strip(),
+            "visibility": (visibility or "").strip(),
+        }
+    )
+    findings = [
+        diagnostic
+        for diagnostic in (*manifest.validate_shape(doc), *declaration_findings(doc))
+        if diagnostic.subject in (ident, f"{DATASET}[{position}]")
+    ]
+    if any(diagnostic.is_error for diagnostic in findings):
+        return findings
+    manifest.dump(doc, _manifest_path(base))
+    return findings
 
 
 # --- datasets: the machine-local root (S17) --------------------------------
@@ -444,11 +544,60 @@ def adopt(
                 ),
             )
         ]
+    resolved = target.resolve()
+    findings = _adoption_findings(document, ident, resolved)
+    if any(finding.is_error for finding in findings):
+        return findings
     repo = _text(entry.get("repo"))
     mapping = adoptions(home)
-    mapping[repo] = target.resolve()
+    mapping[repo] = resolved
     _write_adoptions(home, mapping)
-    return []
+    return findings
+
+
+def _adoption_findings(doc: Any, dataset_id: str, target: Path) -> list[Diagnostic]:
+    """``DS.ADOPT`` findings for the pins' recorded paths under ``target`` (S17).
+
+    A pin's path is relative to its dataset root, so a directory holding none of
+    the members the dataset's pins record cannot satisfy them: the adoption is
+    refused and the mapping keeps its previous value. A directory holding only
+    some of them is recorded with a warning naming what is missing, because the
+    members that are absent stay visible as ``PIN.MISSING`` afterwards.
+    """
+    members = dataset_members(doc, dataset_id)
+    if not members:
+        return []
+    missing = [member for member in members if not (target / member).exists()]
+    if not missing:
+        return []
+    if len(missing) == len(members):
+        return [
+            Diagnostic(
+                "DS.ADOPT",
+                "error",
+                subject=dataset_id,
+                hint=(
+                    f"{target} holds none of the {len(members)} member(s) the pins of"
+                    f" dataset {dataset_id!r} record (e.g. {members[0]!r}); a pin's"
+                    " path is relative to the dataset root, so adopt the directory"
+                    " those paths start from (a scaffolded dataset repository's root,"
+                    " not a directory inside it)"
+                ),
+            )
+        ]
+    return [
+        Diagnostic(
+            "DS.ADOPT",
+            "warn",
+            subject=dataset_id,
+            hint=(
+                f"{target} holds {len(members) - len(missing)} of the {len(members)}"
+                f" member(s) the pins of dataset {dataset_id!r} record; missing e.g."
+                f" {missing[0]!r}, which `check` and `data status` report as"
+                " PIN.MISSING"
+            ),
+        )
+    ]
 
 
 def forget(
@@ -913,6 +1062,118 @@ def _check_lineage(
     return problems
 
 
+# --- replace: the pins and runs that name this one -------------------------
+
+
+def _tables(doc: Any, kind: str) -> list[Any]:
+    """The mapping entries of ``doc[kind]``, in manifest order."""
+    entries = doc.get(kind, []) if hasattr(doc, "get") else []
+    if not isinstance(entries, (list, tuple)):
+        return []
+    return [entry for entry in entries if hasattr(entry, "get")]
+
+
+def _names(value: Any) -> list[str]:
+    """The non-empty names in a TOML string or array of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    return [_text(item) for item in value if _text(item)]
+
+
+def _run_pins(base: Path, doc: Any) -> dict[str, list[str]]:
+    """``{run id: pins consumed}``; a run manifest outranks the ``[[run]]`` index."""
+    records: dict[str, list[str]] = {}
+    for entry in _tables(doc, RUN):
+        run_id = _text(entry.get("id"))
+        if run_id:
+            records[run_id] = _names(entry.get("pins"))
+    documents, _ = runs.index(base)
+    for run_id, document in documents.items():
+        records[run_id] = _names(document.get("pins"))
+    return records
+
+
+def _run_ids(value: Any) -> list[str]:
+    """The run ids a Release's ``manifests`` names: table keys or a plain list."""
+    if hasattr(value, "keys"):
+        return [_text(key) for key in value if _text(key)]
+    return _names(value)
+
+
+def _published_release_citing(
+    doc: Any, run_pins: dict[str, list[str]], name: str
+) -> str:
+    """The id of a published Release whose snapshotted runs cite ``name``, or ``""``."""
+    for release in _tables(doc, RELEASE):
+        if _text(release.get("state")) != PUBLISHED:
+            continue
+        for run_id in _run_ids(release.get("manifests")):
+            if name in run_pins.get(run_id, []):
+                return _text(release.get("id"))
+    return ""
+
+
+def _byte_count(entry: Any) -> int | None:
+    try:
+        return int(entry.get("bytes"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _rewrite_entry(entry: Any, values: dict[str, Any]) -> None:
+    """Overwrite a recorded pin's fields in place, keeping its position and comments."""
+    for key in list(entry.keys()):
+        if key not in values:
+            del entry[key]
+    for key, value in values.items():
+        entry[key] = value
+
+
+def _replace_diagnostics(
+    name: str,
+    entry: dict[str, Any],
+    previous: tuple[str, int | None],
+    run_pins: dict[str, list[str]],
+) -> list[Diagnostic]:
+    """The warnings a replace reports: the new record, and the runs that cite it."""
+    digest = str(entry["sha256"])
+    changed = digest != previous[0] or entry["bytes"] != previous[1]
+    was = f"(was {previous[0] or 'none'})" if changed else "(unchanged)"
+    diagnostics = [
+        Diagnostic(
+            "PIN.REPLACED",
+            "warn",
+            subject=name,
+            hint=(
+                f"pin {name!r} re-recorded against the current bytes: sha256 {digest}"
+                f" {was}, {entry['bytes']} bytes; the record is unverified until"
+                f" `julian pin verify {name}` passes"
+            ),
+        )
+    ]
+    if not changed:
+        return diagnostics
+    citing = sorted(
+        run_id for run_id, pins_read in run_pins.items() if name in pins_read
+    )
+    for run_id in citing:
+        diagnostics.append(
+            Diagnostic(
+                "PIN.RUN_CITED",
+                "warn",
+                subject=run_id,
+                hint=(
+                    f"run {run_id} cites pin {name!r}, whose fingerprint changed from"
+                    f" {previous[0] or 'none'} to {digest}; re-check the run before it"
+                    " gates a promotion (PRD §6.4 rule 1)"
+                ),
+            )
+        )
+    return diagnostics
+
+
 # --- add -------------------------------------------------------------------
 
 
@@ -933,6 +1194,7 @@ def add(
     verified: bool = False,
     dataset: str = "",
     data_root: str | Path | None = None,
+    replace: bool = False,
 ) -> list[Diagnostic]:
     """Record one pin in ``RESEARCH.toml``; return diagnostics, never raise.
 
@@ -957,6 +1219,15 @@ def add(
     produced a derived pin and stays empty for a captured one. ``complete``
     defaults to "no declared gaps". ``fidelity`` defaults to
     :data:`FIDELITY_UNRECORDED` because the schema requires the field.
+
+    ``replace=True`` re-records an existing pin in place: the entry keeps its
+    position and comments, its fields are the ones this call derives,
+    ``verified`` and ``replicated`` reset because the fingerprint is re-derived,
+    and an ``invalidated`` marker is kept because invalidation is append-only.
+    A pin a published Release snapshotted is refused (``PIN.RELEASED``), and a
+    replace naming no recorded pin is ``PIN.UNKNOWN``. On success the returned
+    diagnostics are warnings: ``PIN.REPLACED``, and one ``PIN.RUN_CITED`` per
+    run citing the pin when its fingerprint changed.
 
     Nothing is written when any diagnostic is returned: the checks all run before
     the append, and :func:`julian.manifest.dump` is atomic, so a refusal leaves
@@ -1091,15 +1362,47 @@ def add(
     parent_names = [str(parent) for parent in parents]
 
     index = _index(doc)
-    if clean_name in index:
+    existing = index.get(clean_name)
+    if existing is not None and not replace:
         return [
             Diagnostic(
                 "PIN.EXISTS",
                 "error",
                 subject=clean_name,
-                hint=f"a pin named {clean_name!r} is already recorded",
+                hint=(
+                    f"a pin named {clean_name!r} is already recorded; pass --replace"
+                    " to re-record it against the current bytes"
+                ),
             )
         ]
+    if existing is None and replace:
+        return [
+            Diagnostic(
+                "PIN.UNKNOWN",
+                "error",
+                subject=clean_name,
+                hint=(
+                    f"no pin named {clean_name!r} is recorded, so there is nothing to"
+                    " replace; drop --replace to record it as a new pin"
+                ),
+            )
+        ]
+    run_pins = _run_pins(base, doc) if existing is not None else {}
+    if existing is not None:
+        released = _published_release_citing(doc, run_pins, clean_name)
+        if released:
+            return [
+                Diagnostic(
+                    "PIN.RELEASED",
+                    "error",
+                    subject=clean_name,
+                    hint=(
+                        f"pin {clean_name!r} is snapshotted by published release"
+                        f" {released!r}; a Release is an immutable checkpoint, so the"
+                        " pin record it froze cannot be replaced"
+                    ),
+                )
+            ]
     lineage = _check_lineage(index, clean_name, parent_names)
     if lineage:
         return lineage
@@ -1132,10 +1435,19 @@ def add(
         entry["paths"] = members
     else:
         entry["path"] = members[0]
+    if existing is not None and _flagged(existing):
+        entry[INVALIDATED_KEY] = True
 
-    manifest.array_of_tables(doc, DATA).append(entry)
+    previous: tuple[str, int | None] | None = None
+    if existing is not None:
+        previous = (_text(existing.get("sha256")), _byte_count(existing))
+        _rewrite_entry(existing, entry)
+    else:
+        manifest.array_of_tables(doc, DATA).append(entry)
     manifest.dump(doc, _manifest_path(base))
-    return []
+    if previous is None:
+        return []
+    return _replace_diagnostics(clean_name, entry, previous, run_pins)
 
 
 # --- verify ----------------------------------------------------------------

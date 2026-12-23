@@ -30,7 +30,7 @@ HEAVY_MODULES = (
 PRD_VERBS = frozenset(
     """
     init new freeze probe pin run check doctor gate release retire reopen catalog
-    adopt attach alias version data handover
+    adopt attach alias version data dataset handover
     """.split()
 )
 
@@ -135,4 +135,19 @@ def test_handover_subcommands_are_closed() -> None:
     assert wired == PRD_HANDOVER_VERBS, (
         f"the handover group wires {sorted(wired)}; PRD §9 names"
         f" {sorted(PRD_HANDOVER_VERBS)}"
+    )
+
+
+#: PRD §9's `dataset` verbs, exactly. `test_surface_is_closed` only sees the
+#: top-level commands, so this group needs its own closed set as well.
+PRD_DATASET_VERBS = frozenset({"add"})
+
+
+def test_dataset_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["dataset"], "commands", None)
+    assert commands is not None, "`dataset` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_DATASET_VERBS, (
+        f"the dataset group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_DATASET_VERBS)}"
     )

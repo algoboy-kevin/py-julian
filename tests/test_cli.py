@@ -33,9 +33,10 @@ VERBS = (
     "attach",
     "alias",
     "version",
-    # PRD §9's dataset group: status, fetch, adopt and init are implemented
-    # (S16-S20) and tested in their own files.
+    # PRD §9's dataset and data groups: dataset add (S16) and data status,
+    # fetch, adopt and init (S16-S20) are implemented and tested in their own files.
     "data",
+    "dataset",
     "handover",
 )
 
@@ -56,8 +57,6 @@ VERBS = (
 #: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
 #: empty table and this offset stay so the pointer does not move when the
 #: next stub lands. The rows removed above are ``attach`` only.
-#:
-#:
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -87,6 +86,7 @@ GROUP_SUBS = {
     "run": ("record", "verify"),
     "release": ("publish",),
     "data": ("status", "fetch", "adopt", "init"),
+    "dataset": ("add",),
     "handover": ("touch",),
 }
 
@@ -211,6 +211,7 @@ IMPLEMENTED = {
     "alias",
     "attach",
     "data",
+    "dataset",
     "handover",
 }
 

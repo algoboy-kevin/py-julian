@@ -1306,3 +1306,167 @@ def test_live_remote_verification_against_a_real_dataset(
     entry = _entries(root)["live_pin"]
     assert entry["replicated"] is True
     assert entry["verified"] is True
+
+
+# --- replace: re-record an existing pin against the current bytes ----------
+
+
+def _drop_release(root: pathlib.Path, release_id: str = "REL1") -> None:
+    """Remove one ``[[release]]`` entry, so the pins it froze are no longer locked."""
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [], problems
+    assert document is not None
+    releases = document["release"]
+    for index, entry in enumerate(list(releases)):
+        if entry["id"] == release_id:
+            del releases[index]
+    manifest.dump(document, root / "RESEARCH.toml")
+
+
+def _data_entries(root: pathlib.Path) -> list[dict]:
+    """The ``[[data]]`` entries as plain dicts, in manifest order."""
+    parsed = tomllib.loads((root / "RESEARCH.toml").read_text(encoding="utf-8"))
+    return list(parsed["data"])
+
+
+def test_replace_rehashes_a_collection_in_place(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    members = list(TAPE_RAW_MEMBERS)
+    assert pins.add(root, "raw_copy", members) == []
+    order = [entry["name"] for entry in _data_entries(root)]
+    before_digest = _entries(root)["raw_copy"]["sha256"]
+
+    third = "data/tape_raw/part-002.csv"
+    (root / third).write_bytes(b"ts,px\n1,100\n")
+    fuller = sorted([*members, third])
+
+    diagnostics = pins.add(root, "raw_copy", fuller, replace=True)
+    assert _codes(diagnostics) == ["PIN.REPLACED"]
+    assert not any(diagnostic.is_error for diagnostic in diagnostics)
+
+    entry = _entries(root)["raw_copy"]
+    digest, problems = hashing.collection_digest(root, fuller)
+    assert problems == []
+    assert entry["sha256"] == digest != before_digest
+    assert entry["bytes"] == sum((root / member).stat().st_size for member in fuller)
+    assert entry["paths"] == fuller
+    assert entry["verified"] is False
+    assert entry["replicated"] is False
+    assert [item["name"] for item in _data_entries(root)] == order
+    assert FIXTURE_COMMENT in (root / "RESEARCH.toml").read_text(encoding="utf-8")
+    assert _shape_problems(root) == []
+    assert pins.verify(root, "raw_copy") == []
+
+
+def test_replace_refuses_a_name_that_is_not_recorded(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "ghost", ["data/tape_raw/part-000.csv"], replace=True)
+    assert _codes(problems) == ["PIN.UNKNOWN"]
+    assert problems[0].is_error
+    assert _manifest_bytes(root) == before
+
+
+def test_add_without_replace_names_the_replace_flag_in_its_hint(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "tape_raw", ["data/tape_raw/part-000.csv"])
+    assert _codes(problems) == ["PIN.EXISTS"]
+    assert "--replace" in problems[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_replace_refuses_a_pin_a_published_release_snapshotted(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "tape_raw", ["data/tape_raw/part-000.csv"], replace=True)
+    assert _codes(problems) == ["PIN.RELEASED"]
+    assert problems[0].is_error
+    assert "REL1" in problems[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_replace_warns_about_citing_runs_and_resets_the_verified_flags(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    assert _entries(root)["tape_raw"]["verified"] is True
+
+    unchanged = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(unchanged) == ["PIN.REPLACED"], "an unchanged fingerprint leaves runs alone"
+
+    third = "data/tape_raw/part-002.csv"
+    (root / third).write_bytes(b"ts,px\n1,100\n")
+    changed = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(changed) == [
+        "PIN.REPLACED",
+        "PIN.RUN_CITED",
+        "PIN.RUN_CITED",
+        "PIN.RUN_CITED",
+    ]
+    assert {diagnostic.subject for diagnostic in changed if diagnostic.code == "PIN.RUN_CITED"} == {
+        "R_CONF_1",
+        "R_EXP_1",
+        "R_VER_1",
+    }
+    entry = _entries(root)["tape_raw"]
+    assert entry["verified"] is False
+    assert entry["replicated"] is False
+    assert pins.verify(root, "tape_raw") == []
+    assert _shape_problems(root) == []
+
+
+def test_replace_keeps_an_invalidated_marker(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    _mark_invalidated(root, "tape_raw")
+    diagnostics = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(diagnostics) == ["PIN.REPLACED"]
+    assert _entries(root)["tape_raw"]["invalidated"] is True
+
+
+def test_replace_refuses_a_lineage_cycle_without_writing(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    before = _manifest_bytes(root)
+    problems = pins.add(
+        root, "tape_raw", ["data/tape_raw"], parents=["tape_1s"], replace=True
+    )
+    assert _codes(problems) == ["PIN.CYCLE"]
+    assert _manifest_bytes(root) == before
+
+
+def test_cli_pin_add_replace_re_records_and_reports(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+    argv = ["pin", "add", "legacy_feed", "--path", "data/legacy_feed/feed-2026-09.csv"]
+
+    refused = runner.invoke(main, argv)
+    assert refused.exit_code == 2
+    assert "PIN.EXISTS" in _stderr(refused)
+    assert "--replace" in _stderr(refused)
+
+    replaced = runner.invoke(main, [*argv, "--replace"])
+    assert replaced.exit_code == 0, _stderr(replaced)
+    assert "PIN.REPLACED" in replaced.output
+    assert "replaced" in replaced.output
+    entry = _entries(root)["legacy_feed"]
+    assert entry["verified"] is False
+    assert entry["complete"] is True
+    assert entry["gaps"] == []
+    assert FIXTURE_COMMENT in (root / "RESEARCH.toml").read_text(encoding="utf-8")
+    assert _shape_problems(root) == []
+
+    unknown = runner.invoke(
+        main, ["pin", "add", "ghost", "--path", "data/legacy_feed/feed-2026-09.csv", "--replace"]
+    )
+    assert unknown.exit_code == 2
+    assert "PIN.UNKNOWN" in _stderr(unknown)
