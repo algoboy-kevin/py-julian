@@ -146,6 +146,12 @@ INVALIDATED_KEY = "invalidated"
 #: Seconds before a default remote read gives up; a timeout is a finding, not a hang.
 REMOTE_TIMEOUT = 30.0
 
+#: Retries after a transient remote read failure; 0 reads once and reports it.
+REMOTE_RETRIES = 2
+
+#: Seconds before the first retry of a transient remote read; each further retry doubles it.
+REMOTE_BACKOFF = 0.25
+
 #: What ``fidelity`` records when the caller states none: an honest placeholder,
 #: because the schema requires a non-empty fidelity and silence would be a lie.
 FIDELITY_UNRECORDED = ""  # empty means "not recorded"; doctor reports it
@@ -1747,12 +1753,15 @@ class RemoteReadError(Exception):
     socket exception, so a 401, a 403 and a 404 stay three distinct findings
     (S18). ``hint`` never carries a credential: the token travels as a header,
     and a URL quoted in a message is redacted of userinfo and query string.
+    ``transient`` marks a failure a later attempt may clear: a transport error,
+    or an HTTP 408, 429 or 5xx (S18).
     """
 
-    def __init__(self, code: str, hint: str) -> None:
+    def __init__(self, code: str, hint: str, *, transient: bool = False) -> None:
         super().__init__(hint)
         self.code = code
         self.hint = hint
+        self.transient = transient
 
 
 def _host_of(url: str) -> str:
@@ -1889,7 +1898,9 @@ def _http_failure(code: int, url: str, *, token: str) -> RemoteReadError:
             " (HTTP 404)",
         )
     return RemoteReadError(
-        "PIN.REMOTE_UNVERIFIABLE", f"{shown}: the remote answered HTTP {code}"
+        "PIN.REMOTE_UNVERIFIABLE",
+        f"{shown}: the remote answered HTTP {code}",
+        transient=code in (408, 429) or code >= 500,
     )
 
 
@@ -1947,6 +1958,7 @@ def _http_open(url: str, token: str, timeout: float):
         raise RemoteReadError(
             "PIN.REMOTE_UNVERIFIABLE",
             f"{_redact_url(url)}: could not be read: {detail}",
+            transient=True,
         ) from None
 
 
@@ -2197,7 +2209,7 @@ def _remote_digest(result: Any) -> str:
 
 
 def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> bytes | str:
-    """GET ``url`` once and hash it while streaming; no retry, no write.
+    """GET ``url`` once and hash it while streaming; no write.
 
     Imported inside the call so importing this module costs nothing and pulls in
     no network stack. The body is hashed as it streams (a large file never lands
@@ -2212,6 +2224,34 @@ def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> bytes | str:
         return _digest_response(response)
 
 
+def _is_transient_failure(exc: BaseException) -> bool:
+    """Whether a failed remote read may succeed on a later attempt (S18).
+
+    A transport error (timeout, refused or reset connection, no route to host)
+    and a 5xx/408/429 status are transient; an auth refusal, an absent path, a
+    malformed listing or an unusable seam result are definitive.
+    """
+    if isinstance(exc, RemoteReadError):
+        return exc.transient
+    if isinstance(exc, OSError):
+        return True
+    import http.client
+
+    return isinstance(exc, http.client.HTTPException)
+
+
+def _sleep_seconds(seconds: float) -> None:
+    """Wait between remote read attempts; tests patch this to stay instant."""
+    import time
+
+    time.sleep(seconds)
+
+
+def _attempts_note(attempt: int) -> str:
+    """The hint suffix that says a failed read was retried (empty on one attempt)."""
+    return "" if attempt <= 1 else f" (after {attempt} attempts)"
+
+
 def _verify_remote(
     study: Path,
     local_root: Path,
@@ -2222,8 +2262,10 @@ def _verify_remote(
     recorded: str,
     fetcher: Any | None,
     lister: Any | None,
+    retries: int = REMOTE_RETRIES,
+    sleep: Any | None = None,
 ) -> list[Diagnostic]:
-    """Read the remote once and compare it to the manifest (S18).
+    """Read the remote and compare it to the manifest (S18).
 
     A single-file pin is one read through ``fetcher``; a collection is one
     listing through ``lister``. ``remote`` is :func:`remote_for`'s, and
@@ -2232,6 +2274,11 @@ def _verify_remote(
     the recorded revision, and a remote with no readable revision is
     ``PIN.REMOTE_UNVERIFIABLE`` — never a read of whatever the default branch
     happens to hold.
+
+    A transient failure (:func:`_is_transient_failure`) is retried up to
+    ``retries`` times with doubling backoff from :data:`REMOTE_BACKOFF`; a
+    definitive failure is reported on the first attempt and never retried. When
+    retries are exhausted the hint names the number of attempts.
     """
     if not recorded:
         return [
@@ -2245,66 +2292,78 @@ def _verify_remote(
     collection = bool(entry.get("collection"))
     members = _members(local_root, entry)
     identity = _hf_identity(remote)
-    listing: Any = []
-    try:
+    if identity is None:
+        if collection:
+            return [
+                Diagnostic(
+                    "PIN.REMOTE_UNVERIFIABLE",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name}: a collection cannot be proved from one URL,"
+                        f" and remote {_redact_url(remote)} is not an hf:"
+                        " dataset identity whose members could be listed"
+                    ),
+                )
+            ]
+        if not members:
+            return [_missing_remote_members(name)]
+    else:
+        if not revision:
+            revision = _head_revision(study)
+        if not revision:
+            return [
+                Diagnostic(
+                    "PIN.REMOTE_UNVERIFIABLE",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name}: remote {_redact_url(remote)} records no"
+                        " revision to read; pass --revision <sha> to `julian pin"
+                        " verify`, or declare the dataset with a [[dataset]]"
+                        " revision, or run this inside a study checkout that has a"
+                        " commit (S16)"
+                    ),
+                )
+            ]
+        if not collection and not members:
+            return [_missing_remote_members(name)]
+
+    def read_once() -> tuple[str, bool, Any]:
         if identity is None:
-            if collection:
-                return [
-                    Diagnostic(
-                        "PIN.REMOTE_UNVERIFIABLE",
-                        "error",
-                        subject=name,
-                        hint=(
-                            f"pin {name}: a collection cannot be proved from one URL,"
-                            f" and remote {_redact_url(remote)} is not an hf:"
-                            " dataset identity whose members could be listed"
-                        ),
-                    )
-                ]
-            if not members:
-                return [_missing_remote_members(name)]
             digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, remote)
-        else:
-            if not revision:
-                revision = _head_revision(study)
-            if not revision:
-                return [
-                    Diagnostic(
-                        "PIN.REMOTE_UNVERIFIABLE",
-                        "error",
-                        subject=name,
-                        hint=(
-                            f"pin {name}: remote {_redact_url(remote)} records no"
-                            " revision to read; pass --revision <sha> to `julian pin"
-                            " verify`, or declare the dataset with a [[dataset]]"
-                            " revision, or run this inside a study checkout that has a"
-                            " commit (S16)"
-                        ),
-                    )
-                ]
-            if collection:
-                listing = (lister or _urllib_lister)(remote, revision)
-                digest, pointer = _listing_digest(listing), False
+            return digest, pointer, []
+        if collection:
+            listing = (lister or _urllib_lister)(remote, revision)
+            return _listing_digest(listing), False, listing
+        url = hf_url(remote, revision, members[0])
+        digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, url)
+        return digest, pointer, []
+
+    attempts = max(0, int(retries)) + 1
+    wait = sleep or _sleep_seconds
+    for attempt in range(1, attempts + 1):
+        try:
+            digest, pointer, listing = read_once()
+        except Exception as exc:  # a failed read is a finding, never a traceback
+            if _is_transient_failure(exc) and attempt < attempts:
+                wait(REMOTE_BACKOFF * 2 ** (attempt - 1))
+                continue
+            if isinstance(exc, RemoteReadError):
+                code, detail = exc.code, exc.hint
             else:
-                if not members:
-                    return [_missing_remote_members(name)]
-                url = hf_url(remote, revision, members[0])
-                digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, url)
-    except RemoteReadError as exc:
-        return [
-            Diagnostic(exc.code, "error", subject=name, hint=f"pin {name}: {exc.hint}")
-        ]
-    except Exception as exc:  # a failed read is a finding, never a traceback
-        return [
-            Diagnostic(
-                "PIN.REMOTE_UNVERIFIABLE",
-                "error",
-                subject=name,
-                hint=(
-                    f"pin {name}: remote {_redact_url(remote)} could not be read: {exc}"
-                ),
-            )
-        ]
+                code = "PIN.REMOTE_UNVERIFIABLE"
+                detail = f"remote {_redact_url(remote)} could not be read: {exc}"
+            return [
+                Diagnostic(
+                    code,
+                    "error",
+                    subject=name,
+                    hint=f"pin {name}: {detail}{_attempts_note(attempt)}",
+                )
+            ]
+        else:
+            break
     if pointer:
         return [_lfs_pointer(name, members[0] if members else remote)]
     if digest != recorded:
@@ -2350,6 +2409,8 @@ def verify(
     remote: bool | None = None,
     dataset_root: str | Path | None = None,
     revision: str = "",
+    retries: int = REMOTE_RETRIES,
+    sleep: Any | None = None,
 ) -> list[Diagnostic]:
     """Re-derive a pin's digests and compare them to the manifest.
 
@@ -2382,6 +2443,13 @@ def verify(
     ``PIN.REMOTE_NOT_FOUND`` for a path absent at that revision,
     ``PIN.REMOTE_UNVERIFIABLE`` for anything else, and ``PIN.LFS_POINTER`` for a
     served pointer instead of a false mismatch.
+
+    A transient failure — a transport error or an HTTP 408, 429 or 5xx — is
+    retried up to ``retries`` times (:data:`REMOTE_RETRIES` by default) with
+    doubling backoff from :data:`REMOTE_BACKOFF`; ``sleep`` replaces the wait
+    (a callable taking seconds), so tests need not sleep. A definitive failure
+    is reported on the first attempt, and a read that still fails after the
+    retries names the number of attempts in its hint.
 
     ``remote`` is tri-state: ``None`` (the default) verifies the remote only when
     a seam was injected, ``True`` always checks a recorded or derived remote
@@ -2421,6 +2489,8 @@ def verify(
                     str(entry.get("sha256") or ""),
                     fetcher,
                     lister,
+                    retries,
+                    sleep,
                 )
             )
             if not any(diagnostic.is_error for diagnostic in diagnostics):
