@@ -57,7 +57,8 @@ Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
 ``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
 ``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
-``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT`` and ``DS.ADOPT``. Manifest problems keep
+``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT``, ``DS.DECLARE`` and ``DS.ADOPT``.
+Manifest problems keep
 ``MANIFEST.*`` and diagnostics from :mod:`julian.hashing` pass through.
 """
 
@@ -80,6 +81,7 @@ __all__ = [
     "add",
     "adopt",
     "adoptions",
+    "declare",
     "dataset_of",
     "dataset_members",
     "declaration_findings",
@@ -135,6 +137,9 @@ DATASET_ROLES = ("captured", "derived", "reference")
 
 #: The visibility a declared dataset may take (S16).
 DATASET_VISIBILITIES = ("public", "private")
+
+#: The characters a dataset id is made of: S16's ``[a-z0-9_-]+``.
+DATASET_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
 #: The machine-local file that records adopted checkouts, under the data home.
 ADOPTED_FILE = "adopted.toml"
@@ -276,6 +281,83 @@ def declaration_findings(doc: Any) -> list[Diagnostic]:
                 )
             )
     return diagnostics
+
+
+def declare(
+    root: str | Path,
+    dataset_id: str,
+    *,
+    repo: str,
+    role: str,
+    revision: str = "",
+    visibility: str = "",
+) -> list[Diagnostic]:
+    """Record one ``[[dataset]]`` declaration in ``RESEARCH.toml`` (S16).
+
+    The entry is written through :func:`julian.manifest.array_of_tables` and
+    the atomic dump, and the candidate document is put through the shape and
+    declaration validators ``check`` runs before anything is written: a
+    declaration that would fail ``check`` is refused with the same code, and
+    the manifest keeps its bytes. An empty ``revision`` is written as given and
+    reported as ``DS.REVISION_UNRECORDED``.
+    """
+    base = Path(root).resolve()
+    ident = (dataset_id or "").strip()
+    if not ident:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=str(dataset_id),
+                hint="a dataset needs a non-empty id",
+            )
+        ]
+    if ident == SELF:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=(
+                    f"{SELF!r} is the study repository's own implicit dataset and is"
+                    " never written to the file (S16)"
+                ),
+            )
+        ]
+    if any(character not in DATASET_ID_CHARS for character in ident):
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=f"a dataset id is [a-z0-9_-]+ (S16); {ident!r} is not one",
+            )
+        ]
+
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+
+    entries = manifest.array_of_tables(doc, DATASET)
+    position = len(entries)
+    entries.append(
+        {
+            "id": ident,
+            "repo": (repo or "").strip(),
+            "role": (role or "").strip(),
+            "revision": (revision or "").strip(),
+            "visibility": (visibility or "").strip(),
+        }
+    )
+    findings = [
+        diagnostic
+        for diagnostic in (*manifest.validate_shape(doc), *declaration_findings(doc))
+        if diagnostic.subject in (ident, f"{DATASET}[{position}]")
+    ]
+    if any(diagnostic.is_error for diagnostic in findings):
+        return findings
+    manifest.dump(doc, _manifest_path(base))
+    return findings
 
 
 # --- datasets: the machine-local root (S17) --------------------------------
@@ -443,11 +525,60 @@ def adopt(
                 ),
             )
         ]
+    resolved = target.resolve()
+    findings = _adoption_findings(document, ident, resolved)
+    if any(finding.is_error for finding in findings):
+        return findings
     repo = _text(entry.get("repo"))
     mapping = adoptions(home)
-    mapping[repo] = target.resolve()
+    mapping[repo] = resolved
     _write_adoptions(home, mapping)
-    return []
+    return findings
+
+
+def _adoption_findings(doc: Any, dataset_id: str, target: Path) -> list[Diagnostic]:
+    """``DS.ADOPT`` findings for the pins' recorded paths under ``target`` (S17).
+
+    A pin's path is relative to its dataset root, so a directory holding none of
+    the members the dataset's pins record cannot satisfy them: the adoption is
+    refused and the mapping keeps its previous value. A directory holding only
+    some of them is recorded with a warning naming what is missing, because the
+    members that are absent stay visible as ``PIN.MISSING`` afterwards.
+    """
+    members = dataset_members(doc, dataset_id)
+    if not members:
+        return []
+    missing = [member for member in members if not (target / member).exists()]
+    if not missing:
+        return []
+    if len(missing) == len(members):
+        return [
+            Diagnostic(
+                "DS.ADOPT",
+                "error",
+                subject=dataset_id,
+                hint=(
+                    f"{target} holds none of the {len(members)} member(s) the pins of"
+                    f" dataset {dataset_id!r} record (e.g. {members[0]!r}); a pin's"
+                    " path is relative to the dataset root, so adopt the directory"
+                    " those paths start from (a scaffolded dataset repository's root,"
+                    " not a directory inside it)"
+                ),
+            )
+        ]
+    return [
+        Diagnostic(
+            "DS.ADOPT",
+            "warn",
+            subject=dataset_id,
+            hint=(
+                f"{target} holds {len(members) - len(missing)} of the {len(members)}"
+                f" member(s) the pins of dataset {dataset_id!r} record; missing e.g."
+                f" {missing[0]!r}, which `check` and `data status` report as"
+                " PIN.MISSING"
+            ),
+        )
+    ]
 
 
 def forget(
