@@ -461,6 +461,7 @@ def test_the_closed_surface_never_prints_a_stub_message(repo: Path) -> None:
         ("pin", "add", "--help"),
         ("run", "--help"),
         ("run", "record", "--help"),
+        ("run", "hash", "--help"),
         ("check", "--help"),
         ("doctor", "--help"),
         ("gate", "freeze", "--help"),
@@ -477,3 +478,45 @@ def test_the_closed_surface_never_prints_a_stub_message(repo: Path) -> None:
         result = _run(*argv)
         assert result.exit_code in (0, 2), (argv, result.output)
         assert "is not implemented yet" not in result.output, argv
+
+
+# --- run record: the run directory is named by the run id -----------------
+
+
+def test_run_record_refuses_a_run_directory_not_named_by_its_id(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "runs" / "exploratory"
+    stray.mkdir()
+    manifest.rename(stray / "manifest.toml")
+
+    result = _run("run", "record", "runs/exploratory")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert "runs/R_NEW/manifest.toml" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")
+
+
+def test_run_record_default_refuses_a_misplaced_run_directory(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "runs" / "exploratory"
+    stray.mkdir()
+    manifest.rename(stray / "manifest.toml")
+
+    result = _run("run", "record")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")
+
+
+def test_run_record_refuses_a_manifest_outside_runs(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "notes" / "manifest.toml"
+    manifest.rename(stray)
+
+    result = _run("run", "record", "notes")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")

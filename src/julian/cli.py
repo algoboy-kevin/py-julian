@@ -1568,9 +1568,9 @@ def _newest_unindexed(root, indexed: set[str]):
 @main.group(invoke_without_command=True)
 @click.pass_context
 def run(ctx: click.Context) -> None:
-    """Index a run from its manifest, or attach a verification run to it."""
+    """Index a run from its manifest, attach a verification run, or hash the record's fields."""
     if ctx.invoked_subcommand is None:
-        click.echo("run: a subcommand is required: record, verify", err=True)
+        click.echo("run: a subcommand is required: record, verify, hash", err=True)
         raise SystemExit(2)
 
 
@@ -1584,7 +1584,7 @@ def record(run_dir: str | None) -> None:
     the same record; a changed record for an indexed id is refused
     (RUN.IMMUTABLE) because a run record is append-only (PRD 6.3, 8).
     """
-    from julian import manifest
+    from julian import manifest, runs
     from julian.model import Diagnostic
 
     root = _claims_root("run record")
@@ -1634,6 +1634,24 @@ def record(run_dir: str | None) -> None:
         run_id = str(
             run_document.get("id") or target.parent.name or ""
         ).strip()
+
+    expected_dir = root / runs.RUNS_DIR / run_id
+    if target.parent.resolve() != expected_dir.resolve():
+        _print_diagnostics(
+            [
+                Diagnostic(
+                    "RUN.LAYOUT",
+                    "error",
+                    subject=run_id,
+                    hint=(
+                        f"the run manifest is at {target} but its id is {run_id!r};"
+                        f" a run lives at runs/{run_id}/manifest.toml, so the"
+                        " directory name is the run id"
+                    ),
+                )
+            ]
+        )
+        raise SystemExit(2)
 
     run_class = str(run_document.get("class") or "").strip()
     if run_class not in RUN_CLASSES:
@@ -1703,6 +1721,146 @@ def record(run_dir: str | None) -> None:
     manifest.array_of_tables(document, "run").append(entry)
     manifest.dump(document, root / "RESEARCH.toml")
     click.echo(f"{run_id} indexed in RESEARCH.toml")
+
+
+#: The fields a run's read slice records (PRD §6.6); ``run hash --slice`` names them.
+SLICE_KEYS = ("window", "universe", "filters", "seed", "exclusions")
+
+
+def _slice_sha256(root, slice_path: str) -> str:
+    """The ``slice_sha256`` of a JSON read-slice file, or fail closed (RUN.SLICE)."""
+    import json
+    from pathlib import Path
+
+    from julian import hashing
+    from julian.model import Diagnostic
+
+    target = Path(slice_path)
+    if not target.is_absolute():
+        target = root / target
+    problems: list[Diagnostic] = []
+    mapping = None
+    parsed = False
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        problems.append(
+            Diagnostic(
+                "RUN.SLICE",
+                "error",
+                subject=slice_path,
+                hint=f"slice file is not readable: {exc}",
+            )
+        )
+    else:
+        try:
+            mapping = json.loads(text)
+            parsed = True
+        except ValueError as exc:
+            problems.append(
+                Diagnostic(
+                    "RUN.SLICE",
+                    "error",
+                    subject=slice_path,
+                    hint=f"slice file is not valid JSON: {exc}",
+                )
+            )
+    if parsed and not isinstance(mapping, dict):
+        problems.append(
+            Diagnostic(
+                "RUN.SLICE",
+                "error",
+                subject=slice_path,
+                hint=(
+                    "a read slice is a JSON object of "
+                    + ", ".join(SLICE_KEYS)
+                ),
+            )
+        )
+    if isinstance(mapping, dict):
+        unknown = sorted(key for key in mapping if key not in SLICE_KEYS)
+        if unknown:
+            problems.append(
+                Diagnostic(
+                    "RUN.SLICE",
+                    "error",
+                    subject=slice_path,
+                    hint=(
+                        f"unknown slice keys {', '.join(unknown)}; a read slice is "
+                        + ", ".join(SLICE_KEYS)
+                    ),
+                )
+            )
+        elif hashing.canonical_json(mapping) == "{}":
+            problems.append(
+                Diagnostic(
+                    "RUN.SLICE",
+                    "error",
+                    subject=slice_path,
+                    hint="the slice names no value for " + ", ".join(SLICE_KEYS),
+                )
+            )
+    if problems or not isinstance(mapping, dict):
+        _print_diagnostics(problems)
+        raise SystemExit(2)
+    return hashing.slice_digest(**mapping)
+
+
+@run.command(name="hash")
+@click.option(
+    "--slice",
+    "slice_path",
+    default=None,
+    metavar="FILE",
+    help="JSON file holding the read slice: window, universe, filters, seed, exclusions.",
+)
+@click.option(
+    "--outputs",
+    "outputs_path",
+    default=None,
+    metavar="PATH",
+    help="Outputs file or directory to digest, relative to the repository root.",
+)
+def run_hash(slice_path: str | None, outputs_path: str | None) -> None:
+    """Print the provenance fields a run record carries, from local facts.
+
+    ``code_rev`` and ``tree`` come from git at the repository root,
+    ``slice_sha256`` from the ``--slice`` JSON file through
+    ``hashing.slice_digest`` and ``outputs_sha256`` from ``--outputs``. Prints
+    one ``key = "value"`` line per field it can compute and writes nothing.
+    """
+    from pathlib import Path
+
+    from julian import gitops, hashing
+
+    root = _claims_root("run hash")
+    try:
+        clean = gitops.is_clean(root)
+    except gitops.GitError:
+        code_rev, tree = "unknown", "unknown"
+    else:
+        code_rev = gitops.head_rev(root) or "unknown"
+        tree = "clean" if clean else "dirty"
+    slice_line = (
+        f'slice_sha256 = "{_slice_sha256(root, slice_path)}"'
+        if slice_path is not None
+        else None
+    )
+    outputs_line = None
+    if outputs_path is not None:
+        target = Path(outputs_path)
+        if not target.is_absolute():
+            target = root / target
+        digest, problems = hashing.outputs_digest(target)
+        if problems:
+            _print_diagnostics(problems)
+            raise SystemExit(2)
+        outputs_line = f'outputs_sha256 = "{digest}"'
+    click.echo(f'code_rev = "{code_rev}"')
+    click.echo(f'tree = "{tree}"')
+    for line in (slice_line, outputs_line):
+        if line is not None:
+            click.echo(line)
 
 
 @run.command(name="verify")

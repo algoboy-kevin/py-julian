@@ -923,3 +923,73 @@ def test_hash_readers_never_raise() -> None:
     tree = ast.parse(pathlib.Path(hashing.__file__).read_text(encoding="utf-8"))
     raisers = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Raise)]
     assert raisers == []
+
+
+# --- outputs digest ---------------------------------------------------------
+
+
+def test_outputs_digest_of_a_file_is_its_own_bytes(tmp_path: pathlib.Path) -> None:
+    target = tmp_path / "summary.md"
+    target.write_bytes(b"one line\n")
+
+    digest, diagnostics = hashing.outputs_digest(target)
+
+    assert diagnostics == []
+    assert digest == hashlib.sha256(b"one line\n").hexdigest()
+
+
+def test_outputs_digest_of_a_directory_is_the_collection_manifest(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = tmp_path / "outputs"
+    (root / "nested").mkdir(parents=True)
+    (root / "a.txt").write_bytes(b"alpha")
+    (root / "nested" / "b.txt").write_bytes(b"beta")
+    lines = [
+        f"a.txt\x005\x00{hashlib.sha256(b'alpha').hexdigest()}",
+        f"nested/b.txt\x004\x00{hashlib.sha256(b'beta').hexdigest()}",
+    ]
+    expected = hashlib.sha256(
+        "".join(line + "\n" for line in lines).encode("utf-8")
+    ).hexdigest()
+
+    digest, diagnostics = hashing.outputs_digest(root)
+
+    assert diagnostics == []
+    assert digest == expected
+    assert digest == collection_digest(root, ["nested/b.txt", "a.txt"])[0]
+
+
+def test_outputs_digest_ignores_where_the_directory_lives(
+    tmp_path: pathlib.Path,
+) -> None:
+    first = tmp_path / "one" / "outputs"
+    second = tmp_path / "two" / "deeper" / "outputs"
+    for root in (first, second):
+        root.mkdir(parents=True)
+        (root / "x.csv").write_bytes(b"1,2\n")
+    assert hashing.outputs_digest(first)[0] == hashing.outputs_digest(second)[0]
+
+    (second / "x.csv").write_bytes(b"1,3\n")
+
+    assert hashing.outputs_digest(first)[0] != hashing.outputs_digest(second)[0]
+
+
+def test_outputs_digest_of_an_empty_directory_is_the_empty_digest(
+    tmp_path: pathlib.Path,
+) -> None:
+    (tmp_path / "outputs").mkdir()
+
+    digest, diagnostics = hashing.outputs_digest(tmp_path / "outputs")
+
+    assert diagnostics == []
+    assert digest == EMPTY_SHA256 == hashlib.sha256(b"").hexdigest()
+
+
+def test_outputs_digest_of_a_missing_path_is_a_diagnostic(
+    tmp_path: pathlib.Path,
+) -> None:
+    digest, diagnostics = hashing.outputs_digest(tmp_path / "absent")
+
+    assert digest == ""
+    assert [diagnostic.code for diagnostic in diagnostics] == ["PIN.MISSING"]
