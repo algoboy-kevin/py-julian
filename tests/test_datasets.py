@@ -933,3 +933,324 @@ def test_the_conformance_fixture_still_validates_and_checks_clean(
     # No dataset is declared; nothing resolves anywhere but `self`.
     assert pins.declaration_index(document) == {}
     assert pins.dataset_of(pins._known(document, "tape_raw")) == pins.SELF
+
+
+# --- dataset add: declaring a dataset without hand-editing the manifest ----
+
+
+def _declare_cli(runner: CliRunner, *extra: str):
+    return runner.invoke(
+        main,
+        [
+            "dataset",
+            "add",
+            "raw",
+            "--repo",
+            "hf:gamagambogam/res-marbles-towhee",
+            "--role",
+            "captured",
+            "--revision",
+            "3f9c1ab",
+            "--visibility",
+            "private",
+            *extra,
+        ],
+    )
+
+
+def test_dataset_add_writes_the_declaration_and_the_study_checks_clean(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+
+    result = _declare_cli(CliRunner())
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "raw declared in RESEARCH.toml" in result.output
+    assert _parsed(root)["dataset"] == [
+        {
+            "id": "raw",
+            "repo": "hf:gamagambogam/res-marbles-towhee",
+            "role": "captured",
+            "revision": "3f9c1ab",
+            "visibility": "private",
+        }
+    ]
+    assert [diagnostic for diagnostic in validate.check(root) if diagnostic.is_error] == []
+
+
+def test_dataset_add_keeps_the_comments_it_did_not_write(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+    before = (root / "RESEARCH.toml").read_text(encoding="utf-8")
+
+    assert _declare_cli(CliRunner()).exit_code == 0
+
+    after = (root / "RESEARCH.toml").read_text(encoding="utf-8")
+    assert after.startswith(before.rstrip("\n"))
+
+
+def test_dataset_add_refuses_a_duplicate_id_and_writes_nothing(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    _declare(root)
+    before = _manifest(root)
+    monkeypatch.chdir(root)
+
+    result = _declare_cli(CliRunner())
+
+    assert result.exit_code == 2
+    assert "DS.DUP_ID" in _stderr(result)
+    assert _manifest(root) == before
+
+
+def test_dataset_add_refuses_the_reserved_self_id_and_a_malformed_id(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    before = _manifest(root)
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+
+    for ident in ("self", "Raw 5", "raw/one"):
+        result = runner.invoke(
+            main,
+            [
+                "dataset",
+                "add",
+                ident,
+                "--repo",
+                "hf:gamagambogam/res-marbles-towhee",
+                "--role",
+                "captured",
+                "--revision",
+                "3f9c1ab",
+                "--visibility",
+                "private",
+            ],
+        )
+        assert result.exit_code == 2, (ident, result.output)
+        assert "DS.DECLARE" in _stderr(result), ident
+
+    assert _manifest(root) == before
+
+
+def test_dataset_add_reports_an_invalid_role_and_identity_by_the_contract_codes(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+
+    role = pins.declare(
+        root,
+        "raw",
+        repo="hf:gamagambogam/res-marbles-towhee",
+        role="scrubbed",
+        revision="3f9c1ab",
+        visibility="public",
+    )
+    assert _codes(role) == ["DS.ROLE"]
+
+    absolute = pins.declare(
+        root,
+        "raw",
+        repo=str(tmp_path),
+        role="captured",
+        revision="3f9c1ab",
+        visibility="public",
+    )
+    assert _codes(absolute) == ["DS.IDENTITY"]
+    assert _manifest(root) == (FIXTURE / "RESEARCH.toml").read_bytes()
+
+
+def test_dataset_add_writes_an_empty_revision_with_the_contract_warning(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "dataset",
+            "add",
+            "raw",
+            "--repo",
+            "hf:gamagambogam/res-marbles-towhee",
+            "--role",
+            "captured",
+            "--visibility",
+            "public",
+        ],
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "DS.REVISION_UNRECORDED" in result.output
+    assert _parsed(root)["dataset"][0]["revision"] == ""
+
+
+def test_dataset_add_refuses_a_role_or_visibility_outside_the_enum(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    before = _manifest(root)
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+
+    for option, value in (("--role", "scrubbed"), ("--visibility", "internal")):
+        argv = [
+            "dataset",
+            "add",
+            "raw",
+            "--repo",
+            "hf:gamagambogam/res-marbles-towhee",
+            "--role",
+            "captured",
+            "--revision",
+            "3f9c1ab",
+            "--visibility",
+            "private",
+        ]
+        argv[argv.index(option) + 1] = value
+        result = runner.invoke(main, argv)
+        assert result.exit_code == 2, (option, result.output)
+
+    assert _manifest(root) == before
+
+
+def test_the_dataset_group_requires_a_subcommand(tmp_path: pathlib.Path) -> None:
+    result = CliRunner().invoke(main, ["dataset"])
+
+    assert result.exit_code == 2
+    assert "a subcommand is required: add" in _stderr(result)
+
+
+# --- data adopt: a directory that cannot satisfy the pins is a diagnostic ---
+
+
+def test_adopt_refuses_a_directory_holding_none_of_the_pins_paths(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    home = _home(tmp_path, monkeypatch)
+    _declare(root)
+    _add_dataset_pin(root, _checkout(tmp_path / "clone"))
+    wrong = tmp_path / "docs"
+    wrong.mkdir()
+    (wrong / "notes.md").write_text("not the dataset\n", encoding="utf-8")
+
+    findings = pins.adopt(root, "raw", wrong)
+
+    assert _codes(findings) == ["DS.ADOPT"]
+    assert findings[0].is_error
+    assert MEMBER in findings[0].hint
+    assert pins.adoptions(home) == {}
+
+
+def test_a_refused_adoption_keeps_the_mapping_it_had(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    home = _home(tmp_path, monkeypatch)
+    _declare(root)
+    good = _checkout(tmp_path / "clone")
+    _add_dataset_pin(root, good)
+    assert pins.adopt(root, "raw", good) == []
+    wrong = tmp_path / "elsewhere"
+    wrong.mkdir()
+
+    findings = pins.adopt(root, "raw", wrong)
+
+    assert _codes(findings) == ["DS.ADOPT"]
+    assert pins.adoptions(home) == {
+        "hf:gamagambogam/res-marbles-towhee": good.resolve()
+    }
+
+
+def test_adopt_warns_when_the_directory_holds_only_some_of_the_members(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    home = _home(tmp_path, monkeypatch)
+    _declare(root)
+    checkout = _checkout(tmp_path / "temp")
+    (checkout / "tape" / "bars-5m.csv").write_bytes(PAYLOAD)
+    assert pins.add(
+        root,
+        "raw_5d",
+        ["tape/bars-1s.csv", "tape/bars-5m.csv"],
+        dataset="raw",
+        data_root=checkout,
+        fidelity="1 s and 5 m bars",
+    ) == []
+    partial = tmp_path / "partial-clone"
+    (partial / "tape").mkdir(parents=True)
+    (partial / "tape" / "bars-1s.csv").write_bytes(PAYLOAD)
+
+    findings = pins.adopt(root, "raw", partial)
+
+    assert _codes(findings) == ["DS.ADOPT"]
+    assert not findings[0].is_error
+    assert "tape/bars-5m.csv" in findings[0].hint
+    assert pins.adoptions(home) == {
+        "hf:gamagambogam/res-marbles-towhee": partial.resolve()
+    }
+
+
+def test_adopt_checks_nothing_until_the_dataset_records_a_pin(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    home = _home(tmp_path, monkeypatch)
+    _declare(root)
+    empty = tmp_path / "empty-clone"
+    empty.mkdir()
+
+    assert pins.adopt(root, "raw", empty) == []
+    assert pins.adoptions(home) == {
+        "hf:gamagambogam/res-marbles-towhee": empty.resolve()
+    }
+
+
+def test_data_adopt_refuses_an_unusable_root_with_exit_two(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    home = _home(tmp_path, monkeypatch)
+    _declare(root)
+    _add_dataset_pin(root, _checkout(tmp_path / "clone"))
+    wrong = tmp_path / "docs"
+    wrong.mkdir()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(main, ["data", "adopt", "raw", str(wrong)])
+
+    assert result.exit_code == 2
+    assert "DS.ADOPT" in _stderr(result)
+    assert pins.adoptions(home) == {}
+
+
+def test_data_adopt_records_a_usable_root_and_prints_the_warning(
+    tmp_path: pathlib.Path, monkeypatch, no_network
+) -> None:
+    root = _study(tmp_path)
+    _home(tmp_path, monkeypatch)
+    _declare(root)
+    checkout = _checkout(tmp_path / "clone")
+    _add_dataset_pin(root, checkout)
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(main, ["data", "adopt", "raw", str(checkout)])
+
+    assert result.exit_code == 0, _stderr(result)
+    assert "raw adopted at" in result.output
