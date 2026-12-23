@@ -761,3 +761,48 @@ def test_a_pointer_pin_is_never_silently_a_match(tmp_path: Path) -> None:
     assert not any(
         d.code == "PIN.MISMATCH" and d.subject == "tape_1s" for d in diagnostics
     )
+
+
+def test_release_gate_reads_a_dataset_pins_derived_remote() -> None:
+    """S16: a dataset pin records no remote; the gate derives it from the dataset."""
+    manifest = _manifest()
+    manifest["dataset"] = [
+        {
+            "id": "raw",
+            "repo": "hf:owner/data-repo",
+            "role": "captured",
+            "revision": "3f9c1ab",
+            "visibility": "public",
+        }
+    ]
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["dataset"] = "raw"
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == []
+
+    pin["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_release_gate_refuses_a_self_pin_with_no_remote_even_when_flagged_verified() -> None:
+    """R3.2: no remote copy refuses the gate, whatever the verified flag says."""
+    manifest = _manifest()
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_release_gate_refuses_a_pin_on_the_self_dataset_with_no_recorded_remote() -> None:
+    """R11.1: the implicit self dataset derives no remote."""
+    manifest = _manifest()
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["dataset"] = "self"
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]

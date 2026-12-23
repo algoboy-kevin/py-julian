@@ -588,3 +588,106 @@ def test_cli_reopen_refuses_a_thesis_that_is_not_closed(
 
     assert result.exit_code == 2
     assert "REOPEN.NOT_CLOSED" in _stderr(result)
+
+
+def _as_dataset_pin(
+    repo: Path,
+    name: str,
+    *,
+    dataset: str = "raw",
+    verified: bool = True,
+    declare: bool = True,
+) -> None:
+    """Re-point one fixture pin at a declared dataset: no recorded remote (S16)."""
+    document = _doc(repo)
+    if declare:
+        manifest.array_of_tables(document, "dataset").append(
+            {
+                "id": dataset,
+                "repo": "hf:owner/res-001-tape-queue",
+                "role": "captured",
+                "revision": "3f9c1ab",
+                "visibility": "public",
+            }
+        )
+    pin = _row(document, "data", "name", name)
+    pin["dataset"] = dataset
+    pin["remote"] = ""
+    pin["verified"] = verified
+    _save(repo, document)
+    if declare:
+        member = str(pin["path"])
+        checkout = repo.parent / "res-001-tape-queue"
+        target = checkout / member
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / member, target)
+
+
+def test_publish_accepts_a_verified_dataset_pin_whose_remote_is_derived(
+    tmp_path: Path,
+) -> None:
+    """R7.1, R11: a dataset pin records no remote; the gate reads the derived one."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s")
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert (artifact, diagnostics) == ("releases/r1.json", [])
+    payload = json.loads((repo / "releases" / "r1.json").read_text(encoding="utf-8"))
+    snapshot = next(pin for pin in payload["pins"] if pin["name"] == "tape_1s")
+    assert snapshot["verified"] is True
+    assert snapshot["remote"] == "hf:owner/res-001-tape-queue/data/tape_1s"
+
+
+def test_publish_refuses_a_dataset_pin_that_was_never_verified(tmp_path: Path) -> None:
+    """R7.1: the derived remote is not a substitute for verified = true."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s", verified=False)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+    assert not (repo / "releases" / "r1.json").exists()
+
+
+def test_publish_refuses_a_verified_flag_with_no_remote_copy(tmp_path: Path) -> None:
+    """R3.2: verified alone never satisfies the gate when no remote exists."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    _row(document, "data", "name", "tape_1s")["remote"] = ""
+    _save(repo, document)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+
+
+def test_publish_refuses_a_pin_on_the_self_dataset_with_no_recorded_remote(
+    tmp_path: Path,
+) -> None:
+    """R11.1: the implicit self dataset derives no remote, so the gate refuses."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s", dataset="self", declare=False)
+
+    artifact, diagnostics = release.publish(repo, "r1")
+
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+    assert "tape_1s" in _hints(diagnostics, "RELEASE.UNVERIFIED_PIN")
+
+
+def test_retire_accepts_a_verified_dataset_pin(tmp_path: Path) -> None:
+    """R3.2, R8.1: retirement reads the dataset pin's derived remote too."""
+    repo = _publishable(tmp_path)
+    _as_dataset_pin(repo, "tape_1s")
+    assert release.publish(repo, "r1")[0] == "releases/r1.json"
+    _refresh_handover(repo, against="r1")
+    _make_durable(repo, "legacy_feed")
+
+    state, diagnostics = release.retire(repo, "finished")
+
+    assert (state, diagnostics) == ("retired", [])

@@ -38,7 +38,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from julian import hashing, manifest, readme, validate
+from julian import hashing, manifest, pins, readme, validate
 from julian.model import Diagnostic, can_transition
 
 __all__ = [
@@ -262,7 +262,7 @@ def _pin_snapshot(facts: validate.Facts, name: str) -> dict[str, Any]:
             "gaps": _as_list(entry.get("gaps")),
             "replicated": _flag(entry.get("replicated")),
             "verified": _flag(entry.get("verified")),
-            "remote": _text(entry.get("remote")),
+            "remote": pins.remote_for(entry, facts.manifest)[0],
         }
     return {"name": name, "sha256": "", "missing": True}
 
