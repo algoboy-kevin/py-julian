@@ -7,4 +7,4 @@ needs: ["S1"]
 paths: ["src/julian/claims.py"]
 blocked: false
 body: |
-  A freeze needs statement, falsifier, decision and a protocol digest, commits the body, then tags that commit. Identical re-freeze is a no-op. A confirmed probe may be refuted; a refuted probe is terminal; refutation reports its dependents append-only.
+  A freeze needs statement, falsifier, decision and a protocol digest, commits the body, then tags that commit. Identical re-freeze is a no-op. A confirmed probe may be refuted; a refuted probe is terminal; refutation reports its dependents append-only. A claim revision is minted by `julian new claim --rev <ID>@<rev> [--supersedes <ID>@<rev>]` and superseded by `julian claim supersede <ID>@<rev>` (state only — body, protocol digest and anchor stay); `julian claim diff` shows every field and the protocol leaf diff.
