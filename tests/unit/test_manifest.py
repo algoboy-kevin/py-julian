@@ -333,7 +333,6 @@ visibility = "public"
 
 # --- (e) the eleven typed views round-trip ---------------------------------
 
-
 VIEW_TABLES = [
     (
         Thesis,
@@ -436,6 +435,7 @@ VIEW_TABLES = [
             "id": "V1",
             "claim": "C1@rev2",
             "state": "accepted",
+            "outcome": "accept",
             "tier": "proxy",
             "establishes": "edge is positive",
             "does_not_establish": "net of adverse selection",

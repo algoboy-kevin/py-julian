@@ -19,4 +19,15 @@ criteria:
     state: passed
     evidence: '"assert (artifact, diagnostics) == ("releases/r1.json", [])" -- tests/test_release_retire.py:262'
     evidence_level: integration
+  - id: R6.3
+    text: >-
+      Given a proposed Verdict, when `julian verdict accept V1 --outcome refute` runs, then the Verdict
+      moves to accepted and records a typed outcome (accept | refute | inconclusive; past-tense
+      spellings read as the same decision), the acceptance is judged by the same rules `julian check`
+      prints (VERDICT.STATE / OUTCOME / NON_CLAIMS / TODO / NO_FINDING / TIER, FINDING.ORPHAN,
+      REVIEW.BLOCKING) with the manifest unchanged on refusal, and `julian new verdict --claim
+      --findings --outcome --tier` writes those fields instead of placeholders.
+    state: passed
+    evidence: '"assert entry["state"] == "accepted"" -- tests/test_verdicts.py:324'
+    evidence_level: integration
 body: ''

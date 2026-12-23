@@ -7,11 +7,12 @@ here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
 ``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
-``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4), the ``claim`` group (``supersede``, ``diff``, R2.4) and
-the read-only ``gate`` — and adding another is a PRD change, not a
-flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
-be mistaken for a missing command. ``push``, ``pull`` and remote management
-have no verb at all.
+``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4), the
+``claim`` group (``supersede``, ``diff``, R2.4), the ``verdict`` group
+(``accept``, R6) and the read-only ``gate`` — and adding another is a PRD
+change, not a flag. ``sync`` is the one exception: it exists only to refuse, so
+a typo cannot be mistaken for a missing command. ``push``, ``pull`` and remote
+management have no verb at all.
 
 Rule the scaffold already obeys: importing this module must stay cheap. Do not
 import tomlkit, httpx, pyarrow or anything else at module level — the CLI is run
@@ -208,6 +209,11 @@ def _spawn(
     ident: str = "",
     revision: int = 1,
     supersedes: str = "",
+    run_id: str = "",
+    claim: str = "",
+    tier: str = "",
+    findings: tuple[str, ...] = (),
+    outcome: str = "",
 ) -> None:
     """Spawn one object with the next free id (PRD §9)."""
     from julian import manifest, templates
@@ -249,6 +255,11 @@ def _spawn(
             dependency_kind=dependency_kind,
             revision=revision,
             supersedes=supersedes,
+            run=run_id,
+            claim=claim,
+            tier=tier,
+            findings=findings,
+            outcome=outcome,
         )
         # Append the stub, re-parse the whole file and rewrite it through the
         # tomlkit seam, so the scaffold's comments and key order survive. A
@@ -375,16 +386,70 @@ def new_dependency(dependency_kind: str) -> None:
 
 @new.command(name="finding")
 @click.option("--title", default="", help="One-sentence result.")
-def new_finding(title: str) -> None:
+@click.option("--run", "run_id", default="", help="The run the Finding is attributed to.")
+@click.option("--claim", "claim", default="", help="The Claim revision it evaluates, e.g. C1@rev2.")
+@click.option(
+    "--tier",
+    type=click.Choice(["proxy", "replicated", "direct"]),
+    default="proxy",
+    show_default=True,
+    help="Evidence tier.",
+)
+def new_finding(title: str, run_id: str, claim: str, tier: str) -> None:
     """Spawn a Finding, next free id."""
-    _spawn("finding", title=title)
+    _spawn("finding", title=title, run_id=run_id, claim=claim, tier=tier)
 
 
 @new.command(name="verdict")
 @click.option("--title", default="", help="What the verdict establishes.")
-def new_verdict(title: str) -> None:
+@click.option("--claim", "claim", default="", help="The Claim revision it adjudicates, e.g. C1@rev2.")
+@click.option(
+    "--findings",
+    "findings",
+    multiple=True,
+    help="A Finding id the Verdict cites; repeatable or comma-separated.",
+)
+@click.option(
+    "--outcome",
+    "outcome",
+    default="",
+    metavar="[accept|refute|inconclusive]",
+    help="The decision the Verdict records: accept, refute or inconclusive.",
+)
+@click.option(
+    "--tier",
+    type=click.Choice(["proxy", "replicated", "direct"]),
+    default="proxy",
+    show_default=True,
+    help="Evidence tier.",
+)
+def new_verdict(
+    title: str, claim: str, findings: tuple[str, ...], outcome: str, tier: str
+) -> None:
     """Spawn a Verdict, next free id."""
-    _spawn("verdict", title=title)
+    from julian.model import VERDICT_OUTCOMES, verdict_outcome
+
+    chosen = verdict_outcome(outcome)
+    if outcome.strip() and not chosen:
+        click.echo(
+            f"new: outcome {outcome!r} is not one of {', '.join(VERDICT_OUTCOMES)}",
+            err=True,
+        )
+        raise SystemExit(2)
+    cited = tuple(
+        item.strip()
+        for value in findings
+        for item in value.split(",")
+        if item.strip()
+    )
+    _spawn(
+        "verdict",
+        title=title,
+        claim=claim,
+        tier=tier,
+        findings=cited,
+        outcome=chosen,
+    )
 
 
 @new.command(name="review")
@@ -548,6 +613,34 @@ def refute(id: str, result: str, evidence: str) -> None:
     diagnostics = claims.probe_refute(root, id, result, evidence)
     _claims_report("probe refute", diagnostics)
     click.echo(f"{id} refuted")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def verdict(ctx: click.Context) -> None:
+    """Accept a proposed Verdict: record its outcome and adjudicate the Claim."""
+    if ctx.invoked_subcommand is None:
+        click.echo("verdict: a subcommand is required: accept", err=True)
+        raise SystemExit(2)
+
+
+@verdict.command()
+@click.argument("id")
+@click.option(
+    "--outcome",
+    "outcome",
+    default="",
+    metavar="[accept|refute|inconclusive]",
+    help="The decision the Verdict records: accept, refute or inconclusive.",
+)
+def accept(id: str, outcome: str) -> None:
+    """Accept a proposed Verdict, recording its outcome."""
+    from julian import claims
+
+    root = _claims_root("verdict accept")
+    diagnostics = claims.verdict_accept(root, id, outcome)
+    _claims_report("verdict accept", diagnostics)
+    click.echo(f"{id} accepted")
 
 
 @main.group(invoke_without_command=True)
