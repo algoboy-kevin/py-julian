@@ -583,3 +583,13 @@ def test_schema_and_template_are_v3():
     assert SCHEMA == 3
     assert TEMPLATE_VERSION == "res-v3"
     assert "active" in THESIS_STATES
+
+
+def test_two_revisions_of_one_claim_are_not_duplicates():
+    """A Claim's identity is its id and revision: one table per revision (PRD §8)."""
+    revised = CLAIM.replace("rev = 2", "rev = 1")
+    assert codes(MINIMAL + "\n" + revised + "\n" + CLAIM) == []
+
+
+def test_the_same_claim_id_and_revision_is_a_duplicate():
+    assert codes(MINIMAL + "\n" + CLAIM + "\n" + CLAIM) == ["MANIFEST.DUPLICATE"]

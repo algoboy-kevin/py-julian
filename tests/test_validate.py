@@ -80,7 +80,7 @@ def _facts(**overrides) -> validate.Facts:
         "pin_checks": _pin_checks(),
         "dependency_checks": _dependency_checks(),
         "protocols": {
-            "C1": json.loads(
+            "C1@rev2": json.loads(
                 (FIXTURE / "notes" / "protocol-c1-rev2.json").read_text(encoding="utf-8")
             )
         },
@@ -245,7 +245,7 @@ def test_confirmatory_run_against_an_unfrozen_claim_is_an_error() -> None:
 
 
 def test_claim_body_edited_after_the_anchor_is_protocol_drift() -> None:
-    facts = _facts(protocols={"C1": {"splits": "different from the frozen protocol"}})
+    facts = _facts(protocols={"C1@rev2": {"splits": "different from the frozen protocol"}})
     diagnostics = _errors(validate.evaluate(facts))
     assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == ["C1"]
 
@@ -806,3 +806,46 @@ def test_release_gate_refuses_a_pin_on_the_self_dataset_with_no_recorded_remote(
 
     diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
     assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_two_revisions_of_one_claim_resolve_by_the_revision_a_run_names() -> None:
+    """A Claim's identity is (id, rev): rev1 and rev2 coexist and a run names its own."""
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "CLAIM.UNFROZEN") == []
+    assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == []
+
+
+def test_a_confirmatory_run_naming_a_superseded_revision_is_still_refused() -> None:
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+    runs = _runs()
+    runs["R_CONF_1"]["claim"] = "C1@rev1"
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest, runs=runs)))
+
+    assert _subjects(diagnostics, "CLAIM.UNFROZEN") == ["C1"]
+
+
+def test_doctor_does_not_call_two_claim_revisions_a_duplicate() -> None:
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+
+    diagnostics = validate.doctor(_facts(manifest=manifest))
+
+    assert "DOCTOR.DUPLICATE" not in _codes(diagnostics)
+
+
+def test_doctor_still_calls_one_claim_revision_declared_twice_a_duplicate() -> None:
+    manifest = _manifest()
+    manifest["claim"].append(copy.deepcopy(_entry(manifest, "claim", "C1")))
+
+    diagnostics = validate.doctor(_facts(manifest=manifest))
+
+    assert _subjects(diagnostics, "DOCTOR.DUPLICATE") == ["C1@rev2"]

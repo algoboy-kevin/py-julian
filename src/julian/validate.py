@@ -200,8 +200,8 @@ class Facts:
     absent — so a green run over zero bytes is visible (S17) — and
     ``absent_severity`` grades ``PIN.LOCAL_ABSENT`` for the verb in force:
     ``warn`` under ``check``/``doctor``/``data status``, ``error`` where the
-    bytes are needed. ``protocols`` maps a Claim id to the evaluation-protocol
-    mapping whose digest the Claim records.
+    bytes are needed. ``protocols`` maps a Claim reference (``C1@rev2``) to the
+    evaluation-protocol mapping whose digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
     exists now (the Release records the digest it froze). ``output_durability``
@@ -311,12 +311,36 @@ def _tier_rank(value: Any) -> int | None:
     return TIER_RANK.get(_text(value))
 
 
-def _claim_for(manifest_doc: Mapping[str, Any], claim_id: str) -> Mapping[str, Any] | None:
-    """Return the manifest's Claim entry with ``claim_id``, or ``None``."""
-    for entry in _entries(manifest_doc, "claim"):
-        if _text(entry.get("id")) == claim_id:
-            return entry
-    return None
+def _claim_revision(entry: Mapping[str, Any]) -> int | None:
+    value = entry.get("rev")
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def claim_ref_key(claim_id: str, revision: Any) -> str:
+    """The reference one Claim revision is filed under: ``C1@rev2``."""
+    return f"{claim_id}@rev{revision}"
+
+
+def claim_entry(manifest_doc: Mapping[str, Any], ref: str) -> Mapping[str, Any] | None:
+    """The Claim entry ``ref`` names: that revision, else the highest revision on record."""
+    claim_id, revision = _claim_ref(ref)
+    entries = [
+        entry
+        for entry in _entries(manifest_doc, "claim")
+        if _text(entry.get("id")) == claim_id
+    ]
+    if not entries:
+        return None
+    if revision is not None:
+        for entry in entries:
+            if _claim_revision(entry) == revision:
+                return entry
+    return max(entries, key=lambda entry: _claim_revision(entry) or 0)
 
 
 def _run_index(facts: Facts) -> dict[str, Mapping[str, Any]]:
@@ -686,7 +710,7 @@ def _rule_claims(facts: Facts) -> list[Diagnostic]:
         claim_id, revision = _claim_ref(run.get("claim"))
         if not claim_id:
             continue
-        claim = _claim_for(facts.manifest, claim_id)
+        claim = claim_entry(facts.manifest, _text(run.get("claim")))
         reason = ""
         code = "CLAIM.UNFROZEN"
         if claim is None:
@@ -718,7 +742,7 @@ def _rule_claims(facts: Facts) -> list[Diagnostic]:
                         _text(claim.get("protocol")),
                     )
                     recorded = _text(claim.get("sha256"))
-                    protocol = facts.protocols.get(claim_id)
+                    protocol = facts.protocols.get(claim_ref_key(claim_id, claim.get("rev")))
                     protocol_now = (
                         hashing.protocol_digest(protocol) if protocol is not None else ""
                     )
@@ -1109,7 +1133,7 @@ def _claim_refs(facts: Facts, claims: Iterable[str]) -> list[str]:
     refs: list[str] = []
     for claim in claims:
         claim_id, _ = _claim_ref(claim)
-        entry = _claim_for(facts.manifest, claim_id)
+        entry = claim_entry(facts.manifest, claim)
         rev = entry.get("rev", 0) if entry is not None else 0
         refs.append(f"{claim_id}@rev{rev}")
     return refs
@@ -1987,19 +2011,24 @@ def _doctor_duplicates(facts: Facts) -> list[Diagnostic]:
             identifier = _text(entry.get(key))
             if not identifier:
                 continue
-            if identifier in seen:
+            identity = (
+                claim_ref_key(identifier, _text(entry.get("rev")))
+                if kind == "claim"
+                else identifier
+            )
+            if identity in seen:
                 diagnostics.append(
                     Diagnostic(
                         "DOCTOR.DUPLICATE",
                         "warn",
-                        subject=identifier,
+                        subject=identity,
                         hint=(
-                            f"{kind} id {identifier!r} is declared more than once; ids are"
+                            f"{kind} {identity!r} is declared more than once; ids are"
                             " the repository's identity and cannot be shared"
                         ),
                     )
                 )
-            seen.setdefault(identifier, None)
+            seen.setdefault(identity, None)
     run_ids = [_text(entry.get("id")) for entry in facts.entries("run")]
     declared = [run_id for run_id in run_ids if run_id]
     if len(declared) != len(set(declared)):
@@ -2228,7 +2257,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             continue
         protocol = _load_protocol(base, claim_id, entry.get("rev"))
         if protocol is not None:
-            protocols[claim_id] = protocol
+            protocols[claim_ref_key(claim_id, entry.get("rev"))] = protocol
 
     manifest_digests: dict[str, str] = {}
     run_ids = set(run_documents)
