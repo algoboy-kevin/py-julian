@@ -719,13 +719,26 @@ def add(
     ),
 )
 @click.option(
+    "--retries",
+    type=click.IntRange(min=0),
+    default=None,
+    help=(
+        "Retry a transient remote read (timeout, transport error, HTTP 5xx/429) up"
+        " to N times with short backoff; default 2."
+    ),
+)
+@click.option(
     "--data-root",
     "data_root",
     default=None,
     help="Explicit dataset root for this call; it never falls through to another root.",
 )
 def pin_verify(
-    name: str, check_remote: bool, revision: str, data_root: str | None
+    name: str,
+    check_remote: bool,
+    revision: str,
+    retries: int | None,
+    data_root: str | None,
 ) -> None:
     """Verify parents and local and remote bytes; a remote match records the flags."""
     from julian import pins
@@ -733,6 +746,8 @@ def pin_verify(
 
     if revision and not check_remote:
         raise click.UsageError("--revision needs --remote")
+    if retries is not None and not check_remote:
+        raise click.UsageError("--retries needs --remote")
     root = _pin_root()
     dataset_root, _, findings = pins.resolve_pin(root, name, data_root=data_root)
     if dataset_root is None:
@@ -762,6 +777,7 @@ def pin_verify(
         remote=check_remote,
         dataset_root=dataset_root,
         revision=revision,
+        retries=pins.REMOTE_RETRIES if retries is None else retries,
     )
     _pin_report("pin verify", diagnostics)
     where = "local and remote digests match" if check_remote else "local digests match"
