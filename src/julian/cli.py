@@ -7,8 +7,8 @@ here can be mistaken for working software.
 
 The surface is closed: PRD §9 fixes the verbs — the original sixteen, the
 ``dataset`` group (``add``, S16), the ``data`` group (``status``, ``fetch``,
-``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4) and the
-read-only ``gate`` — and adding another is a PRD change, not a
+``adopt`` and ``init``, S16-S20), the ``handover`` group (``touch``, R7.4), the ``claim`` group (``supersede``, ``diff``, R2.4) and
+the read-only ``gate`` — and adding another is a PRD change, not a
 flag. ``sync`` is the one exception: it exists only to refuse, so a typo cannot
 be mistaken for a missing command. ``push``, ``pull`` and remote management
 have no verb at all.
