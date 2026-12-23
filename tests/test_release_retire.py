@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from julian import manifest, readme, release
+from julian import manifest, readme, release, validate
 from julian.cli import main
 
 #: The concluded conformance repository (valid, and deliberately stale in places).
@@ -691,3 +691,112 @@ def test_retire_accepts_a_verified_dataset_pin(tmp_path: Path) -> None:
     state, diagnostics = release.retire(repo, "finished")
 
     assert (state, diagnostics) == ("retired", [])
+
+
+# --- (i) the read-only gate predicts the publish ----------------------------
+
+
+def _unpublished(tmp_path: Path) -> Path:
+    """A publishable fixture copy with no Release recorded yet."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    document["release"] = []
+    _save(repo, document)
+    return repo
+
+
+def _facts_of(repo: Path) -> validate.Facts:
+    facts, problems = validate.load_facts(repo)
+    assert facts is not None, problems
+    return facts
+
+
+def test_gate_release_passes_on_an_unpublished_publishable_repo(tmp_path: Path) -> None:
+    """The gate names no blocker where the publish it predicts will succeed."""
+    repo = _unpublished(tmp_path)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert blocking == []
+    assert (artifact, diagnostics) == ("releases/REL1.json", [])
+
+
+def test_gate_release_refuses_an_unverified_pin_before_any_release_exists(
+    tmp_path: Path,
+) -> None:
+    """R7.1: with no [[release]] yet the gate still names the pin publish refuses."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    pin = _row(document, "data", "name", "tape_1s")
+    pin["verified"] = False
+    pin["remote"] = ""
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert _codes(blocking) == ["RELEASE.UNVERIFIED_PIN"]
+    assert [d.subject for d in blocking] == ["REL1"]
+    assert "tape_1s" in _hints(blocking, "RELEASE.UNVERIFIED_PIN")
+    assert artifact == ""
+    assert "RELEASE.UNVERIFIED_PIN" in _codes(diagnostics)
+
+
+def test_gate_release_and_publish_agree_on_an_unadjudicated_claim(
+    tmp_path: Path,
+) -> None:
+    """The verdict-per-claim rule blocks the read-only gate as it blocks publish."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    _row(document, "verdict", "id", "V1")["state"] = "proposed"
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert "RELEASE.UNADJUDICATED_CLAIM" in _codes(blocking)
+    assert "C1@rev2" in _hints(blocking, "RELEASE.UNADJUDICATED_CLAIM")
+    assert artifact == ""
+    assert "RELEASE.UNADJUDICATED_CLAIM" in _codes(diagnostics)
+
+
+def test_gate_release_and_publish_agree_on_a_readme_at_the_wrong_stage(
+    tmp_path: Path,
+) -> None:
+    """The README contract blocks the read-only gate as it blocks publish."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    document["thesis"] = "active"
+    _save(repo, document)
+
+    blocking = validate.gate(_facts_of(repo), "release")
+    artifact, diagnostics = release.publish(repo, "REL1")
+
+    assert "README.STAGE_WRONG" in _codes(blocking)
+    assert artifact == ""
+    assert "README.STAGE_WRONG" in _codes(diagnostics)
+
+
+def test_cli_gate_release_refuses_what_publish_refuses_with_no_release_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #65: gate release exits 2 with the code publish refuses with."""
+    repo = _unpublished(tmp_path)
+    document = _doc(repo)
+    pin = _row(document, "data", "name", "tape_1s")
+    pin["verified"] = False
+    pin["remote"] = ""
+    _save(repo, document)
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+
+    gated = runner.invoke(main, ["gate", "release"])
+    published = runner.invoke(main, ["release", "publish", "REL1"])
+
+    assert gated.exit_code == 2
+    assert "RELEASE.UNVERIFIED_PIN REL1:" in _stderr(gated)
+    assert "tape_1s" in _stderr(gated)
+    assert published.exit_code == 2
+    assert "RELEASE.UNVERIFIED_PIN" in _stderr(published)
+    assert not (repo / "releases" / "REL1.json").exists()
