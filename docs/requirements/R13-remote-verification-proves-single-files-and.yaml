@@ -68,6 +68,18 @@ criteria:
     state: passed
     evidence: '"assert seen == ["9abcdef"]" -- tests/test_pins.py:1561'
     evidence_level: integration
+  - id: R13.8
+    text: >-
+      Given a transient remote read failure (transport error or HTTP 408/429/5xx), when `julian pin
+      verify --remote` runs, then the read is retried up to --retries N (default 2, so 3 attempts)
+      with doubling backoff from REMOTE_BACKOFF and a later match writes the flags; a definitive
+      failure (PIN.REMOTE_AUTH, PIN.REMOTE_NOT_FOUND, PIN.MISMATCH, PIN.LFS_POINTER, no readable
+      revision) is reported on the first attempt and never retried; exhausted retries report
+      PIN.REMOTE_UNVERIFIABLE naming the attempt count, and --retries without --remote is a usage
+      error (exit 2).
+    state: passed
+    evidence: '"assert len(calls) == 3" -- tests/test_pins.py:1743'
+    evidence_level: integration
 body: |
   The remote read stays an injected seam so the suite is offline: one fetcher for a single
   file and one lister for a collection. The collection digest is a pure function of the
