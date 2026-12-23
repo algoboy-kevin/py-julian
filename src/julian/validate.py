@@ -200,7 +200,10 @@ class Facts:
     absent — so a green run over zero bytes is visible (S17) — and
     ``absent_severity`` grades ``PIN.LOCAL_ABSENT`` for the verb in force:
     ``warn`` under ``check``/``doctor``/``data status``, ``error`` where the
-    bytes are needed. ``protocols`` maps a Claim reference (``C1@rev2``) to the
+    bytes are needed. ``pin_source_gaps`` maps a pin name to the
+    ``(member, gap count)`` pairs of its members whose own JSON manifest declares
+    gaps or ``complete = false`` (see :func:`julian.pins.source_declared_gaps`).
+    ``protocols`` maps a Claim reference (``C1@rev2``) to the
     evaluation-protocol mapping whose digest the Claim records.
 
     ``manifest_digests`` maps a run id to the digest of its run manifest as it
@@ -225,6 +228,7 @@ class Facts:
     files: Sequence[str] = ()
     now: _dt.datetime | None = None
     pin_datasets: Mapping[str, str] = field(default_factory=dict)
+    pin_source_gaps: Mapping[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
     not_rehashed: Sequence[str] = ()
     absent_severity: str = "warn"
 
@@ -459,7 +463,10 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
     A mismatch names the pin and both fingerprints. A pin that records a remote
     copy but not its verification is ``PIN.REMOTE_UNVERIFIABLE``: the bytes on
     the artifact host are the only durable copy, and an unread remote is never
-    assumed (PRD §6.4 rule 1, §10, use case K4).
+    assumed (PRD §6.4 rule 1, §10, use case K4). A pin recorded ``complete``
+    whose own member manifest declares gaps or ``complete = false`` is
+    ``PIN.SOURCE_INCOMPLETE`` — a warning, because a partial capture is a fact to
+    state, but the pin record must not overstate the data it pins.
     """
     diagnostics: list[Diagnostic] = []
     for entry in facts.entries("data"):
@@ -542,6 +549,23 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                         " `julian data adopt <id> <path>` and re-pin with"
                         f" `julian pin add {name} --replace --dataset <id>`"
                         " (S16, PRD §6.4 rule 1)"
+                    ),
+                )
+            )
+        source_gaps = facts.pin_source_gaps.get(name, ())
+        if source_gaps and _flag(entry.get("complete")):
+            total = sum(count for _, count in source_gaps)
+            detail = f"{total} gap{'' if total == 1 else 's'}" if total else "complete = false"
+            diagnostics.append(
+                Diagnostic(
+                    "PIN.SOURCE_INCOMPLETE",
+                    "warn",
+                    subject=name,
+                    hint=(
+                        f"pin {name!r} records complete = true, but {len(source_gaps)} of"
+                        f" its members declare {detail} in their own manifest (e.g."
+                        f" {source_gaps[0][0]}); record them with `julian pin gaps"
+                        f" {name} --record <file>`"
                     ),
                 )
             )
@@ -2204,6 +2228,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
     # the implicit ``self`` dataset and resolves to the repository root.
     resolved: dict[str, Path | None] = {}
     resolution_findings: dict[str, list[Diagnostic]] = {}
+    pin_source_gaps: dict[str, tuple[tuple[str, int], ...]] = {}
     for entry in _entries(plain, "data"):
         name = _text(entry.get("name"))
         if not name:
@@ -2240,6 +2265,9 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
             pin_checks[name] = PIN_UNVERIFIABLE
         else:
             pin_checks[name] = PIN_MATCH
+        declared_gaps = pins.source_declared_gaps(dataset_root, entry)
+        if declared_gaps:
+            pin_source_gaps[name] = tuple(declared_gaps)
 
     for ident in resolved:
         diagnostics.extend(resolution_findings[ident])
@@ -2289,6 +2317,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         files=_list_files(base),
         now=None,
         pin_datasets=pin_datasets,
+        pin_source_gaps=pin_source_gaps,
         not_rehashed=tuple(not_rehashed),
     )
     return facts, diagnostics
