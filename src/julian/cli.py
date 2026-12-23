@@ -571,6 +571,22 @@ def _pin_report(verb: str, diagnostics) -> None:
     default=False,
     help="Re-record an existing pin against the current bytes instead of refusing it.",
 )
+@click.option(
+    "--incomplete",
+    "incomplete",
+    is_flag=True,
+    default=False,
+    help="Record the pin as partial (complete = false) without naming a gap.",
+)
+@click.option(
+    "--gaps",
+    "gaps_file",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings); each record is named in the manifest and the pin is partial."
+    ),
+)
 def add(
     name: str,
     paths,
@@ -583,6 +599,8 @@ def add(
     format_archive: str,
     format_working: str,
     replace: bool,
+    incomplete: bool,
+    gaps_file: str,
 ) -> None:
     """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
     from julian import pins
@@ -598,6 +616,8 @@ def add(
         remote=remote,
         format_archive=format_archive,
         format_working=format_working,
+        gaps_file=gaps_file,
+        complete=False if incomplete else None,
         dataset=dataset,
         data_root=data_root,
         replace=replace,
@@ -679,11 +699,23 @@ def pin_verify(
 
 @pin.command()
 @click.argument("name")
-def gaps(name: str) -> None:
+@click.option(
+    "--record",
+    "record",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings) to record on the pin, then list its gaps."
+    ),
+)
+def gaps(name: str, record: str) -> None:
     """List the gaps that keep a collection pin incomplete."""
     from julian import pins
 
     root = _pin_root()
+    if record:
+        _pin_report("pin gaps", pins.record_gaps(root, name, record))
+        click.echo(f"{name}: gaps recorded")
     diagnostics = pins.gaps(root, name)
     _pin_report("pin gaps", diagnostics)
     if not diagnostics:

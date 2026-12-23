@@ -59,11 +59,23 @@ module resolves a dataset to the machine-local root its bytes live at (S17 —
 explicit root, adopted checkout, materialised cache, sibling, absent) and never
 moves or fetches a byte while doing it.
 
+Gaps are named in the manifest's ``gaps`` list. :func:`add` and
+:func:`record_gaps` both take a gap file — a JSON list of gap records
+``{start_ns, end_ns, channel}`` (with the optional ``kind`` and ``open_ended`` a
+source day manifest carries) or of gap strings — and render each record to one
+line ``<start>/<end> <channel> [<kind>] [open-ended]``, both instants UTC
+ISO-8601 nanoseconds. ``complete`` is false whenever a gap is named and follows
+the list when :func:`record_gaps` rewrites it. :func:`source_declared_gaps` reads
+the pin's own members for JSON manifests that declare gaps or
+``complete = false``, which is what ``julian check`` warns about when the pin
+record says complete.
+
 Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
 ``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNVERIFIABLE``,
 ``PIN.REMOTE_AUTH``, ``PIN.REMOTE_NOT_FOUND``, ``PIN.UNKNOWN``, ``PIN.GAP``,
-``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``, ``PIN.RELEASED``, ``PIN.REPLACED``,
+``PIN.GAPS_FILE``, ``PIN.GAPS_RECORDED``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
+``PIN.RELEASED``, ``PIN.REPLACED``,
 ``PIN.RUN_CITED``, ``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
 ``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
 ``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT``, ``DS.DECLARE`` and ``DS.ADOPT``.
@@ -104,8 +116,10 @@ __all__ = [
     "remote_for",
     "resolve",
     "resolve_pin",
+    "source_declared_gaps",
     "verify",
     "gaps",
+    "record_gaps",
     "invalidated",
     "invalidated_pins",
 ]
@@ -1174,6 +1188,114 @@ def _replace_diagnostics(
     return diagnostics
 
 
+# --- gap files --------------------------------------------------------------
+
+
+def _iso_ns(instant_ns: int) -> str:
+    """``instant_ns`` as a UTC ISO-8601 instant with nanosecond precision."""
+    import datetime
+
+    seconds, nanos = divmod(instant_ns, 1_000_000_000)
+    moment = datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc)
+    return f"{moment:%Y-%m-%dT%H:%M:%S}.{nanos:09d}Z"
+
+
+def _gap_problem(record: Any) -> str:
+    """Why ``record`` is not a usable gap record, or ``""`` when it is one."""
+    if isinstance(record, str):
+        return "" if record.strip() else "a gap string is empty"
+    if not isinstance(record, dict):
+        return "a gap record must be an object or a string"
+    for key in ("start_ns", "end_ns"):
+        value = record.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f"{key} must be an integer"
+        if value < 0:
+            return f"{key} must not be negative"
+    if record["end_ns"] < record["start_ns"]:
+        return "end_ns is before start_ns"
+    channel = record.get("channel")
+    if not isinstance(channel, str) or not channel.strip():
+        return "channel must be a non-empty string"
+    kind = record.get("kind")
+    if kind is not None and not isinstance(kind, str):
+        return "kind must be a string"
+    open_ended = record.get("open_ended")
+    if open_ended is not None and not isinstance(open_ended, bool):
+        return "open_ended must be a boolean"
+    return ""
+
+
+def _gap_line(record: dict[str, Any]) -> str:
+    """One gap record as the manifest names it: ``<start>/<end> <channel> [<kind>] [open-ended]``."""
+    parts = [f"{_iso_ns(record['start_ns'])}/{_iso_ns(record['end_ns'])}", record["channel"].strip()]
+    kind = str(record.get("kind") or "").strip()
+    if kind:
+        parts.append(kind)
+    if record.get("open_ended"):
+        parts.append("open-ended")
+    return " ".join(parts)
+
+
+def _gaps_from_file(path: str | Path) -> tuple[list[str], list[Diagnostic]]:
+    """Render the gap records in ``path``; a malformed file is ``PIN.GAPS_FILE``.
+
+    The file is a JSON list. Each entry is a gap record — an object with
+    integer ``start_ns`` and ``end_ns`` (``end_ns`` not before ``start_ns``), a
+    non-empty ``channel``, and the optional string ``kind`` and boolean
+    ``open_ended`` a source day manifest carries — or a gap string, taken
+    verbatim. Any other entry, an unreadable file or a non-list is one error
+    naming the file and the offending entry; nothing is rendered for it.
+    """
+    import json
+
+    target = Path(path)
+    shown = str(target)
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint=f"gaps file cannot be read: {exc}",
+            )
+        ]
+    except ValueError as exc:
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint=f"gaps file is not JSON: {exc}",
+            )
+        ]
+    if not isinstance(payload, list):
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint="a gaps file must hold a JSON list of gap records",
+            )
+        ]
+    lines: list[str] = []
+    for position, record in enumerate(payload):
+        problem = _gap_problem(record)
+        if problem:
+            return [], [
+                Diagnostic(
+                    "PIN.GAPS_FILE",
+                    "error",
+                    subject=shown,
+                    hint=f"record {position}: {problem}",
+                )
+            ]
+        lines.append(record.strip() if isinstance(record, str) else _gap_line(record))
+    return lines, []
+
+
 # --- add -------------------------------------------------------------------
 
 
@@ -1189,6 +1311,7 @@ def add(
     format_archive: str = "",
     format_working: str = "",
     gaps: Iterable[str] = (),
+    gaps_file: str | Path = "",
     complete: bool | None = None,
     replicated: bool = False,
     verified: bool = False,
@@ -1217,8 +1340,11 @@ def add(
     ``parents`` must name pins already in this manifest; a missing parent is
     ``PIN.PARENT`` and a cycle is ``PIN.CYCLE``. ``producer`` names the run that
     produced a derived pin and stays empty for a captured one. ``complete``
-    defaults to "no declared gaps". ``fidelity`` defaults to
-    :data:`FIDELITY_UNRECORDED` because the schema requires the field.
+    defaults to "no declared gaps"; ``complete=False`` records a pin known to be
+    partial without naming why. ``gaps`` are named gaps as the manifest spells
+    them; ``gaps_file`` is a gap file whose rendered records join them (see
+    :func:`_gaps_from_file`), and a malformed one is ``PIN.GAPS_FILE``. ``fidelity``
+    defaults to :data:`FIDELITY_UNRECORDED` because the schema requires the field.
 
     ``replace=True`` re-records an existing pin in place: the entry keeps its
     position and comments, its fields are the ones this call derives,
@@ -1359,6 +1485,11 @@ def add(
         formats[label] = digest
 
     declared_gaps = [str(gap) for gap in gaps]
+    if gaps_file:
+        file_gaps, problems = _gaps_from_file(gaps_file)
+        if problems:
+            return problems
+        declared_gaps.extend(file_gaps)
     parent_names = [str(parent) for parent in parents]
 
     index = _index(doc)
@@ -2300,6 +2431,90 @@ def verify(
 
 
 # --- gaps ------------------------------------------------------------------
+
+
+def source_declared_gaps(dataset_root: str | Path, entry: Any) -> list[tuple[str, int]]:
+    """Members whose own JSON manifest declares gaps or ``complete = false``.
+
+    Returns ``(member, gap count)`` for each member that is a ``.json`` file
+    holding an object with a non-empty ``gaps`` list or ``complete = false`` —
+    the day-manifest shape a capture ships beside its bytes. A member whose JSON
+    declares neither, or that does not parse as an object, is not a source
+    manifest and is skipped.
+    """
+    import json
+
+    base = Path(dataset_root)
+    declared: list[tuple[str, int]] = []
+    for member in _members(base, entry):
+        if not member.endswith(".json"):
+            continue
+        try:
+            document = json.loads((base / member).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        gaps_list = document.get("gaps")
+        count = len(gaps_list) if isinstance(gaps_list, list) else 0
+        if count or document.get("complete") is False:
+            declared.append((member, count))
+    return declared
+
+
+def record_gaps(root: str | Path, name: str, gaps_file: str | Path) -> list[Diagnostic]:
+    """Record the gaps a gap file names on a pin already recorded; never raises.
+
+    The fingerprint, ``verified`` and ``replicated`` are left alone: the bytes
+    did not change, only what the record says about them. ``gaps`` becomes the
+    rendered file (see :func:`_gaps_from_file`) and ``complete`` follows it —
+    false with any gap named, true when the file names none.
+
+    An unrecorded name is ``PIN.UNKNOWN``, a malformed file is ``PIN.GAPS_FILE``,
+    and a pin a published Release snapshotted is ``PIN.RELEASED`` (a Release is
+    an immutable checkpoint, PRD §6.4 rule 7). Nothing is written when any
+    diagnostic is an error; on success the returned warning is
+    ``PIN.GAPS_RECORDED``.
+    """
+    base = Path(root).resolve()
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+    entry = _known(doc, name)
+    if entry is None:
+        return [_unknown(name)]
+    released = _published_release_citing(doc, _run_pins(base, doc), name)
+    if released:
+        return [
+            Diagnostic(
+                "PIN.RELEASED",
+                "error",
+                subject=name,
+                hint=(
+                    f"pin {name!r} is snapshotted by published release {released!r}; a"
+                    " Release is an immutable checkpoint, so the pin record it froze"
+                    " cannot be changed"
+                ),
+            )
+        ]
+    declared, problems = _gaps_from_file(gaps_file)
+    if problems:
+        return problems
+    entry["complete"] = not declared
+    entry["gaps"] = declared
+    manifest.dump(doc, _manifest_path(base))
+    count = len(declared)
+    return [
+        Diagnostic(
+            "PIN.GAPS_RECORDED",
+            "warn",
+            subject=name,
+            hint=(
+                f"pin {name!r} records {count} gap{'' if count == 1 else 's'};"
+                f" complete = {str(not declared).lower()}"
+            ),
+        )
+    ]
 
 
 def gaps(root: str | Path, name: str) -> list[Diagnostic]:
