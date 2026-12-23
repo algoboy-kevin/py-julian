@@ -658,7 +658,7 @@ def test_new_ids_are_per_kind(runner: CliRunner, tmp_path: Path, monkeypatch) ->
     assert "D2" in again.stdout
 
     assert (target / "runs" / "R1" / "manifest.toml").is_file()
-    assert (target / "releases" / "REL1.json").is_file()
+    assert not (target / "releases").exists()
     assert (target / "notes" / "DOC1-untitled.md").is_file()
     assert not (target / "docs").exists()
 
@@ -739,3 +739,34 @@ def test_scaffolded_runner_works_on_the_system_python3(
     )
     assert done.returncode == 0, done.stderr
     assert list((target / "runs").glob("*/manifest.toml")), "no run manifest written"
+
+
+def test_new_release_mints_an_id_without_a_placeholder_that_blocks_publish(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R7.2, S14: `new release` leaves no bytes for `release publish` to refuse."""
+    repo = tmp_path / "repo"
+    shutil.copytree(
+        Path(__file__).resolve().parent / "fixtures" / "conformance_repo", repo
+    )
+    monkeypatch.chdir(repo)
+    document, _ = manifest.load(repo / "RESEARCH.toml")
+    assert document is not None
+    manifest.set_value(document, "handover.updated", "2026-11-25")
+    manifest.set_value(document, "handover.fresh_against", "REL1")
+    manifest.set_value(document, "handover.state", "current")
+    manifest.dump(document, repo / "RESEARCH.toml")
+
+    minted = runner.invoke(main, ["new", "release"])
+    assert minted.exit_code == 0, _stderr(minted)
+    assert "REL2" in minted.stdout, "the manifest's REL1 is taken, so REL2 is next"
+    assert not (repo / "releases" / "REL2.json").exists()
+
+    published = runner.invoke(main, ["release", "publish", "REL2"])
+    assert published.exit_code == 0, _stderr(published)
+    assert published.stdout.strip() == "releases/REL2.json"
+    assert (repo / "releases" / "REL2.json").is_file()
+
+    again = runner.invoke(main, ["new", "release"])
+    assert again.exit_code == 0, _stderr(again)
+    assert "REL3" in again.stdout, "a published id is never minted again"

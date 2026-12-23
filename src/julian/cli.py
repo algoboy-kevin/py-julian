@@ -191,7 +191,7 @@ def _existing_file_ids(root, kind: str) -> list[str]:
     if kind == "run":
         return [p.parent.name for p in (root / "runs").glob("*/manifest.toml")]
     if kind == "release":
-        return [p.stem for p in (root / "releases").glob("r*.json")]
+        return [p.stem for p in (root / "releases").glob("*.json")]
     if kind == "doc":
         return [p.name.split("-")[0] for p in (root / "notes").glob("DOC*.md")]
     return []
@@ -217,6 +217,16 @@ def _spawn(
         raise SystemExit(2)
 
     created = templates.created_today()
+    if kind == "release":
+        used = templates.used_ids(
+            manifest.array_of_tables(doc, "release"), kind
+        ) + _existing_file_ids(root, kind)
+        ident = templates.next_kind_id(kind, used)
+        click.echo(
+            f"{ident} (release): next free id;"
+            f" `julian release publish {ident}` writes the immutable artifact"
+        )
+        return
     if kind in templates.MANIFEST_KINDS:
         array_name = templates.MANIFEST_KINDS[kind]
         used = templates.used_ids(manifest.array_of_tables(doc, array_name), kind)
@@ -350,7 +360,7 @@ def new_review(title: str) -> None:
 
 @new.command(name="release")
 def new_release() -> None:
-    """Spawn a Release placeholder, next free id."""
+    """Mint the next free Release id; `release publish` writes the artifact."""
     _spawn("release")
 
 

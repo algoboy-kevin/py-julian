@@ -59,9 +59,8 @@ MANIFEST_KINDS: dict[str, str] = {
     "review": "review",
 }
 
-#: Kinds that live as their own file: a run manifest, a release placeholder,
-#: or prose.
-FILE_KINDS = ("run", "release", "doc")
+#: Kinds that live as their own file: a run manifest or prose.
+FILE_KINDS = ("run", "doc")
 
 _RES_ID = re.compile(r"^RES-(\d{3})$")
 
@@ -977,19 +976,6 @@ supersedes = ""
 why = ""
 """
         return path, text
-    if kind == "release":
-        path = f"releases/{ident}.json"
-        payload = {
-            "id": ident,
-            "at": created,
-            "claims": [],
-            "artifact": "",
-            "manifests": {},
-            "readme_sha256": "",
-            "state": "draft",
-            "_note": "placeholder; `julian release publish` writes the immutable artifact",
-        }
-        return path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     if kind == "doc":
         path = f"notes/{ident}-untitled.md"
         text = f"""# {ident} — {title or "untitled"}
