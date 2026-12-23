@@ -3,6 +3,77 @@
 All notable changes to `py-julian`. Versions are `MAJOR.MINOR.PATCH`; the `RESEARCH.toml`
 schema version is separate and is named in every entry that touches it.
 
+## 0.3.0 — 2026-12-23
+
+Authoring and lifecycle: every gap issue #55–#69 and the dataset-declaration gap are closed — 16 cards
+(JUL-9 … JUL-23 and the GAP card), each with its RFAS criterion and evidence. `RESEARCH.toml` schema 3
+is unchanged; one new optional manifest table (`[study] code`) and one new `[[release]]` key
+(`superseded_by`).
+
+### Features
+
+**Release lifecycle**
+
+- **R7.3 / S7 — `gate release` judges the prospective Release** (JUL-10, #65). `validate.prospective_release`
+  plus one shared `validate.release_gate`; `gate release` and `release publish` refuse with the same
+  blocker codes.
+- **R7.2 / S14 — `new release` mints the id without a placeholder** (JUL-11, #63): no more
+  `releases/<id>.json` draft blocking `release publish` with `RELEASE.IMMUTABLE`; the id is the next free
+  from `[[release]]` ∪ `releases/*.json`.
+- **R7.5 / S14 — `release supersede REL1 --by REL2`** and the **`RELEASE.README_DRIFT`** warning
+  (JUL-19, #68): the manifest entry becomes `state = superseded`, `superseded_by = REL2`, both artifacts
+  stay byte-identical, and a superseded id is never republished.
+- **R7.1 / R11 — a dataset pin's derived remote satisfies the release gate** (JUL-9, #62):
+  `pins.remote_for` is the one derivation the verify path and the gate both read.
+- **R7.4 / S14 — `julian handover touch [--against ID]`** (JUL-13, #67): writes `[handover] updated` as a
+  UTC instant and `fresh_against` = the latest Release, creating the table when absent;
+  `HANDOVER.UNKNOWN_RELEASE` refuses an undeclared `--against`.
+
+**Pins and datasets**
+
+- **R3.3 / R3.4 / S4 — `pin add --replace`** (JUL-12, #64): re-records an existing pin in place (position
+  and comments kept, fields re-derived, `verified`/`replicated` reset, `PIN.REPLACED`, citing runs named
+  `PIN.RUN_CITED`); a pin a published Release snapshotted is `PIN.RELEASED`.
+- **R3.5 / S4 — gaps and incomplete pins** (JUL-18, #58): `pin add --incomplete`, `pin add --gaps <file>`,
+  `pin gaps NAME --record <file>` (no re-hash) and the `PIN.SOURCE_INCOMPLETE` warning when a
+  `complete = true` pin has a member manifest declaring gaps.
+- **R13.7 / S18 — `pin verify --remote --revision <sha>`** (JUL-17, #57): reads at the named revision for
+  the call only; the `PIN.REMOTE_UNVERIFIABLE` hint names `--revision` and the dataset route.
+- **R13.8 / S18 — `pin verify --remote` retries transient reads** (JUL-20, #69): transport errors and
+  HTTP 408/429/5xx retried up to `--retries N` (default 2) with doubling backoff; definitive statuses
+  never retried.
+- **R11.5 / R12.7 / S16 / S17 — `julian dataset add`** (GAP card `t_b0300e81`): writes a `[[dataset]]`
+  entry through the manifest validators; `data adopt` refuses a directory that cannot satisfy the pins
+  with `DS.ADOPT`; S16/S17 state the pin-path convention.
+
+**Claims, findings, verdicts**
+
+- **R2.3 / S5 — a Claim's manifest identity is `(id, rev)`** (JUL-14, #55): rev 1 and rev 2 coexist;
+  the same id at the same rev is `MANIFEST.DUPLICATE`; claim lookups resolve the revision a reference
+  names.
+- **R2.4 / S5 — claim revisions** (JUL-15, #56): `new claim --rev C1@rev2 [--supersedes C1@rev1]`,
+  `claim supersede C1@rev1` (state only, anchor kept), `claim diff C1@rev1 C1@rev2`.
+- **R5.3 / R6.3 — finding and verdict authoring** (JUL-16, #66): `new finding --run/--claim/--tier`,
+  `new verdict --claim/--findings/--outcome/--tier`, `verdict accept V1 --outcome refute` with a typed
+  outcome (`accept|refute|inconclusive`), and the `check` refusals `FINDING.TODO`, `VERDICT.TODO`,
+  `VERDICT.NON_CLAIMS`, `VERDICT.OUTCOME`.
+
+**Study hygiene**
+
+- **R4.3 / PRD §9 — `julian run hash [--slice FILE] [--outputs PATH]`** (JUL-21, #59): prints
+  `code_rev` / `tree` / `slice_sha256` / `outputs_sha256` and writes nothing; `run record` refuses a
+  misplaced run directory (`RUN.LAYOUT`).
+- **R10.3 / S7 — `doctor` honours `.gitignore` and `[study] code`** (JUL-22, #60): gitignored paths and
+  the conventional `src/`, `tests/`, `fixtures/` roots are not `DOCTOR.UNMANAGED`; `docs/` and `.david/`
+  stay boundary violations.
+- **R4.4 / S6 — `julian readme [--stage STAGE] [--write]`** (JUL-23, #61): renders the README section
+  skeleton for a thesis stage and keeps an existing front-matter block.
+
+### Issues closed
+
+#55, #56, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, and the dataset-declaration
+gap (`t_b0300e81`, no issue).
+
 ## 0.1.0 — 2026-12-07
 
 The documented surface is implemented end to end. All 19 of 20 requirement criteria pass; PRD §13's
