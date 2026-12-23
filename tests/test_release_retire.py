@@ -800,3 +800,33 @@ def test_cli_gate_release_refuses_what_publish_refuses_with_no_release_yet(
     assert published.exit_code == 2
     assert "RELEASE.UNVERIFIED_PIN" in _stderr(published)
     assert not (repo / "releases" / "REL1.json").exists()
+
+
+def test_publish_snapshots_the_claim_revision_the_release_names(tmp_path: Path) -> None:
+    """A Release naming C1@rev2 records rev2's body, not the earlier revision's."""
+    repo = _publishable(tmp_path)
+    document = _doc(repo)
+    manifest.array_of_tables(document, "claim").insert(
+        0,
+        {
+            "id": "C1",
+            "rev": 1,
+            "state": "superseded",
+            "statement": "the superseded statement",
+            "falsifier": "the superseded falsifier",
+            "decision": "the superseded decision rule",
+            "protocol": "1" * 64,
+            "anchor": "tag:freeze/res-001/C1/rev1",
+            "sha256": "2" * 64,
+            "supersedes": "",
+        },
+    )
+    _save(repo, document)
+
+    artifact, diagnostics = release.publish(repo, "r1", durable_outputs=[F1_OUTPUT])
+
+    assert diagnostics == []
+    record = json.loads((repo / artifact).read_text(encoding="utf-8"))
+    assert [(claim["id"], claim["rev"], claim["anchor"]) for claim in record["claims"]] == [
+        ("C1", 2, "tag:freeze/res-001/C1/rev2")
+    ]

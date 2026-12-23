@@ -28,7 +28,7 @@ import subprocess
 import pytest
 from click.testing import CliRunner
 
-from julian import claims, hashing, manifest
+from julian import claims, hashing, manifest, validate
 from julian.cli import main
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "conformance_repo"
@@ -655,3 +655,35 @@ def test_probe_group_without_a_subcommand_exits_2(
 
     assert result.exit_code == 2
     assert "confirm, refute" in _stderr(result)
+
+
+def test_a_second_revision_coexists_with_the_first_and_checks_clean(
+    tmp_path: pathlib.Path,
+) -> None:
+    """R2.2: rev 1 and rev 2 are separate tables; `check` accepts both."""
+    root = _copy(tmp_path)
+    _init_repo(root)
+    assert claims.freeze(root, "C2@rev1", "notes/protocol-c2-draft.json") == []
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [] and document is not None
+    first = [entry for entry in document["claim"] if entry["id"] == "C2"][0]
+    manifest.array_of_tables(document, "claim").append(
+        {
+            "id": "C2",
+            "rev": 2,
+            "state": "draft",
+            "statement": first["statement"],
+            "falsifier": first["falsifier"],
+            "decision": first["decision"],
+            "protocol": "",
+            "anchor": "unfrozen",
+            "sha256": "",
+            "supersedes": "C2@rev1",
+        }
+    )
+    manifest.dump(document, root / "RESEARCH.toml")
+    assert claims.freeze(root, "C2@rev2", "notes/protocol-c2-draft.json") == []
+
+    diagnostics = validate.check(root)
+
+    assert [diagnostic.code for diagnostic in diagnostics] == []

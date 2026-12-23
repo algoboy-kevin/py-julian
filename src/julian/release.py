@@ -151,11 +151,7 @@ def artifact_path(root: str | Path, release_id: str) -> Path:
 def _claim_snapshot(facts: validate.Facts, ref: str) -> dict[str, Any]:
     """One Claim's frozen body with the Verdicts and Findings that judge it."""
     claim_id = _claim_id(ref)
-    entry: Mapping[str, Any] = {}
-    for candidate in facts.entries("claim"):
-        if _text(candidate.get("id")) == claim_id:
-            entry = candidate
-            break
+    entry: Mapping[str, Any] = validate.claim_entry(facts.manifest, ref) or {}
     verdicts: list[dict[str, Any]] = []
     finding_ids: list[str] = []
     for verdict in facts.entries("verdict"):
