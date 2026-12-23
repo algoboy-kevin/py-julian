@@ -84,7 +84,7 @@ GROUP_SUBS = {
     "claim": ("diff", "supersede"),
     "pin": ("add", "verify", "gaps"),
     "run": ("record", "verify"),
-    "release": ("publish",),
+    "release": ("publish", "supersede"),
     "data": ("status", "fetch", "adopt", "init"),
     "dataset": ("add",),
     "handover": ("touch",),

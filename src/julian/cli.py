@@ -2112,7 +2112,7 @@ def gate(transition: str, object: str | None) -> None:
 def release(ctx: click.Context) -> None:
     """Publish a Release: gate on durability, then write the immutable record."""
     if ctx.invoked_subcommand is None:
-        click.echo("release: a subcommand is required: publish", err=True)
+        click.echo("release: a subcommand is required: publish, supersede", err=True)
         raise SystemExit(2)
 
 
@@ -2145,6 +2145,31 @@ def publish(release_id: str, durable_outputs: tuple[str, ...]) -> None:
     if _print_diagnostics(diagnostics):
         raise SystemExit(2)
     click.echo(artifact)
+
+
+@release.command()
+@click.argument("release_id", metavar="ID")
+@click.option(
+    "--by",
+    "by",
+    required=True,
+    metavar="ID",
+    help="Published successor Release that supersedes ID.",
+)
+def supersede(release_id: str, by: str) -> None:
+    """Mark a published Release superseded by a published successor.
+
+    Moves only the manifest's ``[[release]]`` entry: state becomes superseded
+    and ``superseded_by`` names the successor; both artifacts stay byte-identical.
+    Exit 0, or 2 with every refusal.
+    """
+    from julian import release as releases
+
+    root = _claims_root("release supersede")
+    state, diagnostics = releases.supersede(root, release_id, by=by)
+    if _print_diagnostics(diagnostics):
+        raise SystemExit(2)
+    click.echo(f"release {release_id} {state} by {by}")
 
 
 @main.group(invoke_without_command=True)
