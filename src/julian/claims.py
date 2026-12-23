@@ -40,7 +40,8 @@ Diagnostic codes this module emits: ``CLAIM.REF``, ``CLAIM.UNKNOWN``,
 ``CLAIM.INCOMPLETE``, ``CLAIM.NO_PROTOCOL``, ``CLAIM.PROTOCOL_INVALID``,
 ``CLAIM.FROZEN_DIFFERS``, ``CLAIM.STATE``, ``CLAIM.REV``,
 ``CLAIM.NO_SUCCESSOR``; ``PROBE.UNKNOWN``, ``PROBE.STATE``,
-``PROBE.IMMUTABLE``, ``PROBE.RESULT``, ``PROBE.EVIDENCE``, ``PROBE.CASCADE``.
+``PROBE.IMMUTABLE``, ``PROBE.RESULT``, ``PROBE.EVIDENCE``, ``PROBE.CASCADE``;
+``VERDICT.UNKNOWN``, ``VERDICT.STATE``, ``VERDICT.OUTCOME``.
 Manifest problems keep ``MANIFEST.*``, and a failed tag keeps ``GIT.*``.
 
 A Claim is revised only by a new revision (R2): :func:`plan_revision` decides
@@ -49,6 +50,12 @@ the next one and :func:`supersede` moves the revision it replaces to
 revision stays resolvable. :func:`diff` puts two revisions side by side —
 every recorded field and the protocol JSON — so "the goalposts did not move"
 is read off one command rather than two hand-compared files.
+
+A Verdict is accepted by :func:`verdict_accept` (R6): the proposed state, an
+outcome out of accept / refute / inconclusive and the prospective acceptance
+are judged before anything is written, and the rules themselves come from
+:func:`julian.validate.verdict_gate` so the verb and ``julian check`` cannot
+disagree.
 """
 
 from __future__ import annotations
@@ -61,7 +68,13 @@ from pathlib import Path
 from typing import Any
 
 from julian import gitops, hashing, manifest, validate
-from julian.model import LIFECYCLE, Diagnostic, can_transition
+from julian.model import (
+    LIFECYCLE,
+    VERDICT_OUTCOMES,
+    Diagnostic,
+    can_transition,
+    verdict_outcome,
+)
 
 __all__ = [
     "MANIFEST_NAME",
@@ -83,6 +96,7 @@ __all__ = [
     "diff",
     "probe_confirm",
     "probe_refute",
+    "verdict_accept",
 ]
 
 #: The one manifest a repository has (AGENTS.md: no sidecar of truth).
@@ -1015,3 +1029,103 @@ def _cascade(doc: Any, subject: str, probe_id: str) -> list[Diagnostic]:
         )
         walk_findings(run_id)
     return diagnostics
+
+
+# --- verdict acceptance -----------------------------------------------------
+
+
+def _verdict_entry(doc: Any, verdict_id: str) -> Any | None:
+    for entry in _entries(doc, VERDICT):
+        if _text(entry, "id") == verdict_id:
+            return entry
+    return None
+
+
+def _acceptance_outcome(
+    verdict_id: str, recorded: str, given: str
+) -> tuple[str, Diagnostic | None]:
+    """The outcome an accepted Verdict records: ``--outcome``, else the one on record."""
+    if given.strip():
+        chosen = verdict_outcome(given)
+        if chosen:
+            return chosen, None
+        return "", Diagnostic(
+            "VERDICT.OUTCOME",
+            "error",
+            subject=verdict_id,
+            hint=f"outcome {given!r} is not one of {', '.join(VERDICT_OUTCOMES)}",
+        )
+    chosen = verdict_outcome(recorded)
+    if chosen:
+        return chosen, None
+    hint = (
+        f"verdict {verdict_id} records outcome {recorded!r}, not one of"
+        f" {', '.join(VERDICT_OUTCOMES)}"
+        if recorded.strip()
+        else (
+            f"verdict {verdict_id} records no outcome; pass --outcome with the"
+            f" decision it records: {', '.join(VERDICT_OUTCOMES)}"
+        )
+    )
+    return "", Diagnostic("VERDICT.OUTCOME", "error", subject=verdict_id, hint=hint)
+
+
+def verdict_accept(root: str | Path, verdict_id: str, outcome: str = "") -> list[Diagnostic]:
+    """Accept one proposed Verdict, recording the outcome it decides (R6).
+
+    The state gate comes first: only a ``proposed`` Verdict accepts a decision
+    (``VERDICT.STATE``, read from the lifecycle). Acceptance records an outcome —
+    ``--outcome`` when given, otherwise the one the Verdict already carries — and
+    refuses when none is on record (``VERDICT.OUTCOME``). The Verdict, Finding and
+    Review rules are then judged over the prospective manifest through
+    :func:`julian.validate.verdict_gate`, so an acceptance that would leave
+    ``julian check`` failing (no cited Finding, a tier above the weakest cited
+    evidence, a TODO placeholder, a cited Finding whose run is invalidated, a
+    blocking Review) is refused with that same diagnostic and the manifest keeps
+    its bytes.
+    """
+    base = Path(root)
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+    entry = _verdict_entry(doc, verdict_id)
+    if entry is None:
+        return [
+            Diagnostic(
+                "VERDICT.UNKNOWN",
+                "error",
+                subject=verdict_id,
+                hint=f"no [[verdict]] entry with id {verdict_id!r} in {MANIFEST_NAME}",
+            )
+        ]
+    state = _text(entry, "state")
+    if not can_transition("verdict", state, "accepted"):
+        return [
+            Diagnostic(
+                "VERDICT.STATE",
+                "error",
+                subject=verdict_id,
+                hint=(
+                    f"verdict {verdict_id} is {state or 'in no state'}; only a proposed"
+                    " Verdict is accepted"
+                ),
+            )
+        ]
+    chosen, problem = _acceptance_outcome(verdict_id, _text(entry, "outcome"), outcome)
+    if problem is not None:
+        return [problem]
+
+    facts, problems = validate.load_facts(base)
+    if facts is None:
+        return problems
+    prospective = {key: value for key, value in entry.items()}
+    prospective["state"] = "accepted"
+    prospective["outcome"] = chosen
+    gate = validate.verdict_gate(facts, prospective)
+    if gate:
+        return gate
+
+    entry["state"] = "accepted"
+    entry["outcome"] = chosen
+    manifest.dump(doc, _manifest_path(base))
+    return []

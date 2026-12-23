@@ -19,4 +19,13 @@ criteria:
     state: passed
     evidence: '"assert _subjects(diagnostics, "FINDING.ORPHAN") == ["F1"]" -- tests/test_validate.py:223'
     evidence_level: unit
+  - id: R5.3
+    text: >-
+      Given a Finding, when `julian new finding --run R2 --claim C1@rev2 --tier direct --title ...` runs,
+      then the run, claim revision, tier and statement are written into the manifest; a flag left off
+      keeps the template placeholder, and `julian check` refuses an attested Finding that still holds a
+      TODO placeholder with FINDING.TODO.
+    state: passed
+    evidence: '"assert "TODO" not in json.dumps(entry)" -- tests/test_verdicts.py:199'
+    evidence_level: integration
 body: ''

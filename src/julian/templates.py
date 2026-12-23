@@ -962,6 +962,11 @@ def manifest_entry(
     dependency_kind: str = "release",
     revision: int = 1,
     supersedes: str = "",
+    run: str = "",
+    claim: str = "",
+    tier: str = "",
+    findings: Iterable[str] = (),
+    outcome: str = "",
 ) -> str:
     """Render the TOML fragment ``new <kind>`` appends to ``RESEARCH.toml``."""
     title = title or "TODO"
@@ -1019,10 +1024,10 @@ sha256 = ""
         return f"""
 [[finding]]
 id = {_toml_str(ident)}
-run = "TODO: run id"
-claim = "TODO: C1@rev1"
+run = {_toml_str(run or "TODO: run id")}
+claim = {_toml_str(claim or "TODO: C1@rev1")}
 state = "provisional"
-tier = "proxy"
+tier = {_toml_str(tier or "proxy")}
 statement = {_toml_str(title)}
 ablations = []
 sample = {{}}
@@ -1030,15 +1035,17 @@ exclusions = []
 outputs = []
 """
     if kind == "verdict":
+        cited = ", ".join(_toml_str(item) for item in findings)
         return f"""
 [[verdict]]
 id = {_toml_str(ident)}
-claim = "TODO: C1@rev1"
+claim = {_toml_str(claim or "TODO: C1@rev1")}
 state = "proposed"
-tier = "proxy"
+outcome = {_toml_str(outcome)}
+tier = {_toml_str(tier or "proxy")}
 establishes = {_toml_str(title)}
 does_not_establish = "TODO: what the evidence cannot support."
-findings = []
+findings = [{cited}]
 """
     if kind == "review":
         return f"""
