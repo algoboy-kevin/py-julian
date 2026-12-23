@@ -535,7 +535,13 @@ def _rule_pins(facts: Facts) -> list[Diagnostic]:
                     hint=(
                         f"pin {name!r} records remote {remote} but its remote fingerprint"
                         f" has not been verified; run `julian pin verify {name} --remote`"
-                        " before this pin can gate a promotion (PRD §6.4 rule 1)"
+                        " (pass `--revision <sha>` when the remote is not the study's"
+                        " own repository), or declare the dataset with `julian dataset"
+                        " add <id> --repo <identity> --role <role> --revision <sha>"
+                        " --visibility <visibility>`, adopt its checkout with"
+                        " `julian data adopt <id> <path>` and re-pin with"
+                        f" `julian pin add {name} --replace --dataset <id>`"
+                        " (S16, PRD §6.4 rule 1)"
                     ),
                 )
             )

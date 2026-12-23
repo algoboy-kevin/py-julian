@@ -2095,10 +2095,12 @@ def _verify_remote(
     """Read the remote once and compare it to the manifest (S18).
 
     A single-file pin is one read through ``fetcher``; a collection is one
-    listing through ``lister``. ``remote`` and ``revision`` are what
-    :func:`remote_for` derived: the remote is read at the recorded revision,
-    and a remote with no readable revision is ``PIN.REMOTE_UNVERIFIABLE`` —
-    never a read of whatever the default branch happens to hold.
+    listing through ``lister``. ``remote`` is :func:`remote_for`'s, and
+    ``revision`` is the caller's override or what :func:`remote_for` derived,
+    falling back to the study HEAD for a pin on ``self``: the remote is read at
+    the recorded revision, and a remote with no readable revision is
+    ``PIN.REMOTE_UNVERIFIABLE`` — never a read of whatever the default branch
+    happens to hold.
     """
     if not recorded:
         return [
@@ -2141,9 +2143,11 @@ def _verify_remote(
                         "error",
                         subject=name,
                         hint=(
-                            f"pin {name}: remote {remote} records no revision to read;"
-                            " declare the dataset with a [[dataset]] revision, or run"
-                            " this inside a study checkout that has a commit (S16)"
+                            f"pin {name}: remote {_redact_url(remote)} records no"
+                            " revision to read; pass --revision <sha> to `julian pin"
+                            " verify`, or declare the dataset with a [[dataset]]"
+                            " revision, or run this inside a study checkout that has a"
+                            " commit (S16)"
                         ),
                     )
                 ]
@@ -2214,6 +2218,7 @@ def verify(
     lister: Any | None = None,
     remote: bool | None = None,
     dataset_root: str | Path | None = None,
+    revision: str = "",
 ) -> list[Diagnostic]:
     """Re-derive a pin's digests and compare them to the manifest.
 
@@ -2249,11 +2254,14 @@ def verify(
 
     ``remote`` is tri-state: ``None`` (the default) verifies the remote only when
     a seam was injected, ``True`` always checks a recorded or derived remote
-    (falling back to the defaults) and ``False`` verifies local bytes only. **A
-    match writes** ``replicated = true`` and ``verified = true`` through the
-    atomic manifest dump; a mismatch, a failed read, or absent local bytes write
-    nothing, and a second match does not rewrite the file. This module still has
-    no code path that writes to a remote.
+    (falling back to the defaults) and ``False`` verifies local bytes only.
+    ``revision`` names the revision an ``hf:`` remote is read at for this call
+    and is never recorded (S16: the dataset's revision is the pin's revision);
+    empty reads at the pin's dataset revision, else the study HEAD for a pin on
+    ``self``. **A match writes** ``replicated = true`` and ``verified = true``
+    through the atomic manifest dump; a mismatch, a failed read, or absent local
+    bytes write nothing, and a second match does not rewrite the file. This
+    module still has no code path that writes to a remote.
     """
     base = Path(root).resolve()
     doc, problems = _load(base)
@@ -2268,7 +2276,8 @@ def verify(
     injected = fetcher is not None or lister is not None
     check_remote = injected if remote is None else bool(remote)
     if check_remote:
-        remote_id, revision = remote_for(entry, doc)
+        remote_id, declared_revision = remote_for(entry, doc)
+        read_revision = (revision or "").strip() or declared_revision
         if remote_id:
             diagnostics.extend(
                 _verify_remote(
@@ -2277,7 +2286,7 @@ def verify(
                     name,
                     entry,
                     remote_id,
-                    revision,
+                    read_revision,
                     str(entry.get("sha256") or ""),
                     fetcher,
                     lister,
