@@ -59,6 +59,8 @@ __all__ = [
     "abstract_rewritten",
     "duplicate_front_pages",
     "handover_freshness",
+    "latest_release_id",
+    "handover_stale_hint",
     "digest",
 ]
 
@@ -692,7 +694,7 @@ def _moment(value: Any) -> _dt.datetime | None:
     return moment.astimezone(_dt.timezone.utc)
 
 
-def _latest_release(document: Any) -> str:
+def latest_release_id(document: Any) -> str:
     """Return the id of the Release with the newest ``at`` date, or ``""``."""
     entries = document.get("release") if hasattr(document, "get") else None
     if not isinstance(entries, (list, tuple)):
@@ -731,6 +733,24 @@ def _newest_run(root: str | Path) -> tuple[_dt.datetime | None, str]:
     return best_moment, best_id
 
 
+def handover_stale_hint(
+    reasons: Iterable[str],
+    latest_release: str,
+    newest_run: _dt.datetime | None,
+    run_id: str,
+) -> str:
+    """The advice ``DOC.HANDOVER_STALE`` carries: what to refresh and what to record."""
+    expected: list[str] = []
+    if latest_release:
+        expected.append(f'fresh_against = "{latest_release}"')
+    if newest_run is not None:
+        expected.append(f"updated after {run_id} (recorded {newest_run.isoformat()})")
+    hint = "; ".join(reasons) + ". Refresh notes/HANDOVER.md and record it"
+    if expected:
+        hint += ": " + " and ".join(expected)
+    return hint + "; `julian handover touch` writes the table (PRD §6.3)."
+
+
 def handover_freshness(
     root: str | Path,
     manifest_doc: Any,
@@ -761,7 +781,7 @@ def handover_freshness(
 
     handover = _as_table(document.get("handover"))
     newest_run, run_id = _newest_run(root)
-    latest_release = _latest_release(document)
+    latest_release = latest_release_id(document)
     severity = "error" if gate else "warn"
     reasons: list[str] = []
 
@@ -791,7 +811,7 @@ def handover_freshness(
             "DOC.HANDOVER_STALE",
             severity,
             subject=subject,
-            hint="; ".join(reasons) + ". Refresh notes/HANDOVER.md and record it.",
+            hint=handover_stale_hint(reasons, latest_release, newest_run, run_id),
         )
     ]
 

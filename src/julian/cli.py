@@ -1945,6 +1945,44 @@ def publish(release_id: str, durable_outputs: tuple[str, ...]) -> None:
     click.echo(artifact)
 
 
+@main.group(invoke_without_command=True)
+@click.pass_context
+def handover(ctx: click.Context) -> None:
+    """Record a refreshed Handover: the state document the release gate reads."""
+    if ctx.invoked_subcommand is None:
+        click.echo("handover: a subcommand is required: touch", err=True)
+        raise SystemExit(2)
+
+
+@handover.command()
+@click.option(
+    "--against",
+    "against",
+    default="",
+    metavar="ID",
+    help="Release the Handover is fresh against (default: the latest Release).",
+)
+def touch(against: str) -> None:
+    """Set [handover] updated = now (UTC) and fresh_against to the latest Release.
+
+    Writes the manifest's freshness record only: notes/HANDOVER.md is yours to
+    refresh. Prints the recorded pair and warns when this clock cannot postdate
+    the newest run. Exit 0, or 2 on a refusal.
+    """
+    from julian import handover as handovers
+
+    root = _claims_root("handover touch")
+    record, diagnostics = handovers.touch(root, against=against)
+    if not record:
+        _print_diagnostics(diagnostics)
+        raise SystemExit(2)
+    click.echo(
+        f"handover: updated {record['updated']}, "
+        f"fresh_against {record['fresh_against'] or 'none'}"
+    )
+    _print_diagnostics(diagnostics)
+
+
 @main.command()
 @click.option("--reason", required=True, help="Why the Thesis is retired.")
 def retire(reason: str) -> None:
