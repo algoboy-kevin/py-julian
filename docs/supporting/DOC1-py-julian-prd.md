@@ -361,6 +361,9 @@ mode = "github"                     # github|hf|both
 code = "github:owner/res-012-marbles-towhee"
 data = "hf:owner/res-012-marbles-towhee"
 
+[study]                             # optional; doctor treats these paths as managed code
+code = ["sweep_depth/", "pyproject.toml"]
+
 [[claim]]
 id        = "C1"
 rev       = 2

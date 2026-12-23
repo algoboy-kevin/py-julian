@@ -19,4 +19,14 @@ criteria:
     state: passed
     evidence: '"assert result.exit_code == 2, result.output" -- tests/test_cli.py:189'
     evidence_level: unit
+  - id: R10.3
+    text: >-
+      Given a study repository with a root .gitignore or a declared [study] code list, when doctor
+      evaluates the repository facts, then a gitignored path and a managed root (src/, tests/, fixtures/, or [study]
+      code) is not reported as DOCTOR.UNMANAGED, docs/ and .david/ stay DOCTOR.BOUNDARY violations
+      even when gitignored, the .gitignore matcher honours last-match-wins, ! negation, anchoring and
+      directory patterns, and the doctor hint names [study] code.
+    state: passed
+    evidence: '"assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["other/loose.py"]" -- tests/test_validate.py:926'
+    evidence_level: unit
 body: ''
