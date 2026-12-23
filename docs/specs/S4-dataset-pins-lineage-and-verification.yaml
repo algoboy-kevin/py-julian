@@ -7,4 +7,4 @@ needs: ["S1", "S3"]
 paths: ["src/julian/pins.py"]
 blocked: false
 body: |
-  File or collection, digest, byte count, gaps, fidelity, format digests, parents, producer, replicated and verified flags. Parents acyclic and present; invalidation transitive; a remote read goes through an injected fetcher and writes nothing.
+  File or collection, digest, byte count, gaps, fidelity, format digests, parents, producer, replicated and verified flags. Gaps are named strings rendered from a gap file (`<start>/<end> <channel> [<kind>] [open-ended]`), `complete` follows the list, and `check` warns `PIN.SOURCE_INCOMPLETE` when a `complete = true` pin's member manifest declares gaps; `pin gaps --record` refuses a pin a published Release snapshotted. Parents acyclic and present; invalidation transitive; a remote read goes through an injected fetcher and writes nothing.
