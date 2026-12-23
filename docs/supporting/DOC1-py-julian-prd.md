@@ -450,6 +450,7 @@ release is edited after publication.
 | `run record\|verify\|hash` | index a run from its manifest; attach a verification run; print code_rev/tree/slice_sha256/outputs_sha256 | 0 / 2 | none |
 | `check` | the eight fail-closed rules, manifest integrity and the README stage contract | 0 clean / 2 finding | none |
 | `doctor` | check plus unmanaged files, template drift, stale runs and handover, repo size, duplicate ids | 0 / 2 | none |
+| `readme [--stage STAGE] [--write]` | render the README section skeleton for a thesis stage to stdout, or replace README.md with it | 0 / 2 | none |
 | `release publish <id>` | gate on durability, digests, verdicts and README; write the immutable artifact locally | 0 / 2 | none |
 | `retire --reason` | gate on final Release and verified pins; mark read-only | 0 / 2 | none |
 | `handover touch` | record the state document's freshness: `updated` = now (UTC), `fresh_against` = the latest Release or `--against` | 0 / 2 | none |

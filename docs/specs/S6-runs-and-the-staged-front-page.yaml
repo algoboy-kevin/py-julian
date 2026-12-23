@@ -4,7 +4,7 @@ summary: "Which runs are evidence, and what the front page may claim at each sta
 state: implemented
 requirements: ["R4", "R5"]
 needs: ["S1", "S5"]
-paths: ["src/julian/runs.py"]
+paths: ["src/julian/runs.py", "src/julian/readme.py", "src/julian/templates.py", "tests/test_readme_scaffold.py"]
 blocked: false
 body: |
   A confirmatory or verification run needs a clean tree and a frozen claim; a verification run names exactly one confirmatory source. Four README stages with required headings in order; Results bullets cite a Verdict; the abstract is rewritten when the thesis concludes.
