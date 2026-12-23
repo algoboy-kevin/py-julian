@@ -92,6 +92,7 @@ __all__ = [
     "forget",
     "hf_url",
     "local_absence",
+    "remote_for",
     "resolve",
     "resolve_pin",
     "verify",
@@ -1692,7 +1693,7 @@ def _pin_directory(entry: Any) -> str:
     return "/".join(common)
 
 
-def _remote_for(entry: Any, doc: Any) -> tuple[str, str]:
+def remote_for(entry: Any, doc: Any) -> tuple[str, str]:
     """``(remote, recorded revision)`` a pin's bytes can be read at (S16/S18).
 
     A recorded ``remote`` is used as it stands (a pin written before the dataset
@@ -1914,7 +1915,7 @@ def _verify_remote(
 
     A single-file pin is one read through ``fetcher``; a collection is one
     listing through ``lister``. ``remote`` and ``revision`` are what
-    :func:`_remote_for` derived: the remote is read at the recorded revision,
+    :func:`remote_for` derived: the remote is read at the recorded revision,
     and a remote with no readable revision is ``PIN.REMOTE_UNVERIFIABLE`` —
     never a read of whatever the default branch happens to hold.
     """
@@ -2086,7 +2087,7 @@ def verify(
     injected = fetcher is not None or lister is not None
     check_remote = injected if remote is None else bool(remote)
     if check_remote:
-        remote_id, revision = _remote_for(entry, doc)
+        remote_id, revision = remote_for(entry, doc)
         if remote_id:
             diagnostics.extend(
                 _verify_remote(
