@@ -563,6 +563,13 @@ def _pin_report(verb: str, diagnostics) -> None:
     default="",
     help="Working-format member; record the digest pair with --format-archive.",
 )
+@click.option(
+    "--replace",
+    "replace",
+    is_flag=True,
+    default=False,
+    help="Re-record an existing pin against the current bytes instead of refusing it.",
+)
 def add(
     name: str,
     paths,
@@ -574,6 +581,7 @@ def add(
     data_root: str | None,
     format_archive: str,
     format_working: str,
+    replace: bool,
 ) -> None:
     """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
     from julian import pins
@@ -591,9 +599,11 @@ def add(
         format_working=format_working,
         dataset=dataset,
         data_root=data_root,
+        replace=replace,
     )
     _pin_report("pin add", diagnostics)
-    click.echo(f"{name} recorded in RESEARCH.toml")
+    done = "replaced" if replace else "recorded"
+    click.echo(f"{name} {done} in RESEARCH.toml")
 
 
 @pin.command(name="verify")
