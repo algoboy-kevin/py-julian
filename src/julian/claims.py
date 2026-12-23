@@ -38,9 +38,17 @@ a refusal leaves ``RESEARCH.toml`` byte-identical. Nothing here moves data bytes
 
 Diagnostic codes this module emits: ``CLAIM.REF``, ``CLAIM.UNKNOWN``,
 ``CLAIM.INCOMPLETE``, ``CLAIM.NO_PROTOCOL``, ``CLAIM.PROTOCOL_INVALID``,
-``CLAIM.FROZEN_DIFFERS``, ``CLAIM.STATE``; ``PROBE.UNKNOWN``, ``PROBE.STATE``,
+``CLAIM.FROZEN_DIFFERS``, ``CLAIM.STATE``, ``CLAIM.REV``,
+``CLAIM.NO_SUCCESSOR``; ``PROBE.UNKNOWN``, ``PROBE.STATE``,
 ``PROBE.IMMUTABLE``, ``PROBE.RESULT``, ``PROBE.EVIDENCE``, ``PROBE.CASCADE``.
 Manifest problems keep ``MANIFEST.*``, and a failed tag keeps ``GIT.*``.
+
+A Claim is revised only by a new revision (R2): :func:`plan_revision` decides
+the next one and :func:`supersede` moves the revision it replaces to
+``superseded`` without touching its body or its anchor, so the earlier
+revision stays resolvable. :func:`diff` puts two revisions side by side —
+every recorded field and the protocol JSON — so "the goalposts did not move"
+is read off one command rather than two hand-compared files.
 """
 
 from __future__ import annotations
@@ -48,11 +56,12 @@ from __future__ import annotations
 import json
 import tomllib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from julian import gitops, hashing, manifest
-from julian.model import Diagnostic
+from julian import gitops, hashing, manifest, validate
+from julian.model import LIFECYCLE, Diagnostic, can_transition
 
 __all__ = [
     "MANIFEST_NAME",
@@ -62,8 +71,16 @@ __all__ = [
     "FINDING",
     "VERDICT",
     "FROZEN_STATES",
+    "SUPERSEDABLE",
     "anchor_tag",
     "freeze",
+    "RevisionPlan",
+    "plan_revision",
+    "supersede",
+    "ClaimDiff",
+    "FieldChange",
+    "ProtocolLeafChange",
+    "diff",
     "probe_confirm",
     "probe_refute",
 ]
@@ -163,6 +180,183 @@ def anchor_tag(repository_id: str, claim_id: str, rev: int) -> str:
     anchor already use ``freeze/res-001/...``, and a tag is a path segment.
     """
     return f"freeze/{repository_id.lower()}/{claim_id}/rev{rev}"
+
+
+# --- revisions -------------------------------------------------------------
+
+
+def _revisions(doc: Any, claim_id: str) -> list[int]:
+    """Every revision of one claim id on record, ascending."""
+    revisions: list[int] = []
+    for entry in _entries(doc, CLAIM):
+        if _text(entry, "id") != claim_id:
+            continue
+        try:
+            revisions.append(int(entry.get("rev")))
+        except (TypeError, ValueError):
+            continue
+    return sorted(revisions)
+
+
+@dataclass(frozen=True)
+class RevisionPlan:
+    """The next revision of one Claim: its id, its number and the revision it supersedes."""
+
+    claim_id: str
+    rev: int
+    supersedes: str
+
+
+def _revision_problem(subject: str, hint: str) -> Diagnostic:
+    return Diagnostic("CLAIM.REV", "error", subject=subject, hint=hint)
+
+
+def plan_revision(
+    root: str | Path, ref: str = "", supersedes: str = ""
+) -> tuple[RevisionPlan | None, list[Diagnostic]]:
+    """Decide the next revision of an existing Claim, or why it cannot be minted (R2).
+
+    ``ref`` names the revision to mint (``C1@rev2``); ``supersedes`` names the
+    revision it replaces (``C1@rev1``) and derives both the id and the number.
+    Either may be given alone, both must agree, and the number is always the
+    latest revision on record plus one: a Claim is revised only by a new
+    revision, so a gap or a revision already on record is ``CLAIM.REV``.
+    """
+    given_ref = (ref or "").strip()
+    given_supersedes = (supersedes or "").strip()
+    if not given_ref and not given_supersedes:
+        return None, [
+            Diagnostic(
+                "CLAIM.REF",
+                "error",
+                subject="",
+                hint="a revision needs --rev C1@rev2 or --supersedes C1@rev1",
+            )
+        ]
+    claim_id, rev = "", 0
+    if given_ref:
+        claim_id, rev, problem = _parse_ref(given_ref)
+        if problem is not None:
+            return None, [problem]
+    prior_id, prior_rev = "", 0
+    if given_supersedes:
+        prior_id, prior_rev, problem = _parse_ref(given_supersedes)
+        if problem is not None:
+            return None, [problem]
+    if claim_id and prior_id and prior_id != claim_id:
+        return None, [
+            _revision_problem(
+                given_supersedes,
+                f"--supersedes names {prior_id} and --rev names {claim_id}; a"
+                " revision supersedes a revision of the same claim",
+            )
+        ]
+    claim_id = claim_id or prior_id
+
+    base = Path(root)
+    doc, problems = _load(base)
+    if doc is None:
+        return None, problems
+    revisions = _revisions(doc, claim_id)
+    if not revisions:
+        return None, [
+            Diagnostic(
+                "CLAIM.UNKNOWN",
+                "error",
+                subject=claim_id,
+                hint=(
+                    f"no [[claim]] entry with id {claim_id!r} in {MANIFEST_NAME}; "
+                    "`julian new claim` mints a new id, a revision extends an existing claim"
+                ),
+            )
+        ]
+    latest = revisions[-1]
+    if given_supersedes and prior_rev != latest:
+        return None, [
+            _revision_problem(
+                given_supersedes,
+                f"--supersedes names {claim_id}@rev{prior_rev}, but the latest"
+                f" {claim_id} revision on record is {claim_id}@rev{latest}",
+            )
+        ]
+    expected = latest + 1
+    if rev and rev != expected:
+        return None, [
+            _revision_problem(
+                given_ref,
+                f"{claim_id} is at rev{latest}; the next revision is"
+                f" {claim_id}@rev{expected}, not {claim_id}@rev{rev}",
+            )
+        ]
+    return RevisionPlan(claim_id, expected, f"{claim_id}@rev{latest}"), []
+
+
+#: States a Claim revision may be superseded from, read from the lifecycle.
+SUPERSEDABLE = tuple(
+    state for state, following in LIFECYCLE["claim"].items() if "superseded" in following
+)
+
+
+def supersede(root: str | Path, ref: str) -> list[Diagnostic]:
+    """Move one frozen or adjudicated Claim revision to ``superseded`` (R2.2).
+
+    Only the state changes: the body, the protocol digest, the fingerprint and
+    the anchor stay as the freeze wrote them, so the superseded revision and its
+    anchor remain resolvable. A revision is superseded by a later one, so the
+    verb refuses while no later revision of the claim is on record
+    (``CLAIM.NO_SUCCESSOR``); the lifecycle decides which states may reach
+    ``superseded`` (``CLAIM.STATE``).
+    """
+    base = Path(root)
+    claim_id, rev, problem = _parse_ref(ref)
+    if problem is not None:
+        return [problem]
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+    entry = _claim_entry(doc, claim_id, rev)
+    if entry is None:
+        return [
+            Diagnostic(
+                "CLAIM.UNKNOWN",
+                "error",
+                subject=ref,
+                hint=(
+                    f"no [[claim]] entry with id {claim_id!r} at revision {rev}"
+                    f" in {MANIFEST_NAME}"
+                ),
+            )
+        ]
+    state = _text(entry, "state")
+    if not can_transition("claim", state, "superseded"):
+        return [
+            Diagnostic(
+                "CLAIM.STATE",
+                "error",
+                subject=ref,
+                hint=(
+                    f"claim {ref} is {state or 'in no state'}; only a"
+                    f" {' or '.join(SUPERSEDABLE)} revision is superseded"
+                ),
+            )
+        ]
+    if not any(later > rev for later in _revisions(doc, claim_id)):
+        next_rev = rev + 1
+        return [
+            Diagnostic(
+                "CLAIM.NO_SUCCESSOR",
+                "error",
+                subject=ref,
+                hint=(
+                    f"no revision of {claim_id} after rev{rev} is on record; mint"
+                    f" {claim_id}@rev{next_rev} with `julian new claim --rev"
+                    f" {claim_id}@rev{next_rev}` and freeze it before superseding {ref}"
+                ),
+            )
+        ]
+    entry["state"] = "superseded"
+    manifest.dump(doc, _manifest_path(base))
+    return []
 
 
 # --- the protocol lock -----------------------------------------------------
@@ -371,6 +565,197 @@ def freeze(
         return [problem]
     problem = gitops.create_tag(base, tag)
     return [] if problem is None else [problem]
+
+
+# --- the revision diff -----------------------------------------------------
+
+#: The manifest fields a revision diff compares, in the order ``RESEARCH.toml`` records them.
+DIFF_FIELDS = (
+    "state",
+    "statement",
+    "falsifier",
+    "decision",
+    "protocol",
+    "anchor",
+    "sha256",
+    "supersedes",
+)
+
+#: Fields whose text is printed in full, line by line, when it changed.
+DIFF_TEXT_FIELDS = ("statement", "falsifier", "decision")
+
+
+@dataclass(frozen=True)
+class FieldChange:
+    """One manifest field of a Claim revision, before and after."""
+
+    field: str
+    before: str
+    after: str
+
+    @property
+    def changed(self) -> bool:
+        return self.before != self.after
+
+
+@dataclass(frozen=True)
+class ProtocolLeafChange:
+    """One leaf of a protocol mapping that was added, removed or changed."""
+
+    path: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class ClaimDiff:
+    """What changed between two Claim revisions: every recorded field and the protocol JSON."""
+
+    before: str
+    after: str
+    fields: tuple[FieldChange, ...]
+    protocol_files: tuple[str, str]
+    protocol_leaves: tuple[ProtocolLeafChange, ...]
+    protocol_missing: tuple[str, ...]
+
+    def lines(self) -> list[str]:
+        """The diff as printable lines: every field, then the protocol leaves."""
+        rendered = [f"{self.before} -> {self.after}"]
+        for change in self.fields:
+            rendered.extend(_field_lines(change))
+        if self.protocol_missing:
+            rendered.append(
+                "protocol JSON: not compared (no protocol file on record for "
+                + ", ".join(self.protocol_missing)
+                + ")"
+            )
+            return rendered
+        heading = (
+            f"protocol JSON ({self.protocol_files[0]} -> {self.protocol_files[1]})"
+        )
+        if not self.protocol_leaves:
+            rendered.append(f"{heading}: no leaf changed")
+            return rendered
+        rendered.append(f"{heading}:")
+        for leaf in self.protocol_leaves:
+            if leaf.before and leaf.after:
+                rendered.append(f"  ~ {leaf.path}: {leaf.before} -> {leaf.after}")
+            elif leaf.after:
+                rendered.append(f"  + {leaf.path}: {leaf.after}")
+            else:
+                rendered.append(f"  - {leaf.path}: {leaf.before}")
+        return rendered
+
+
+def _field_lines(change: FieldChange) -> list[str]:
+    if not change.changed:
+        return [f"  {change.field}: unchanged"]
+    if change.field in DIFF_TEXT_FIELDS:
+        lines = [f"  {change.field}: changed"]
+        lines.extend(
+            f"    - {line}" for line in (change.before or "(none)").splitlines()
+        )
+        lines.extend(
+            f"    + {line}" for line in (change.after or "(none)").splitlines()
+        )
+        return lines
+    return [
+        f"  {change.field}: {change.before or '(none)'} -> {change.after or '(none)'}"
+    ]
+
+
+def _protocol_leaves(protocol: Mapping[str, Any], prefix: str = "") -> dict[str, str]:
+    """A protocol mapping flattened to dotted paths, each value rendered as JSON."""
+    leaves: dict[str, str] = {}
+    for key in sorted(protocol, key=str):
+        value = protocol[key]
+        path = f"{prefix}{key}"
+        if isinstance(value, Mapping) and value:
+            leaves.update(_protocol_leaves(value, prefix=f"{path}."))
+        else:
+            leaves[path] = json.dumps(value, sort_keys=True)
+    return leaves
+
+
+def diff(
+    root: str | Path, before_ref: str, after_ref: str
+) -> tuple[ClaimDiff | None, list[Diagnostic]]:
+    """Compare two Claim revisions: every manifest field and the protocol JSON (R2).
+
+    The fields are the ones the manifest records — state, statement, falsifier,
+    decision, protocol digest, anchor, fingerprint and supersedes — so "the
+    goalposts did not move" is read off the diff instead of two hand-compared
+    files. The protocol bodies are the files
+    :func:`julian.validate.protocol_path` names under ``notes/``; when one is
+    absent the digests are still shown and the JSON comparison says so.
+    """
+    base = Path(root)
+    refs: list[tuple[str, int]] = []
+    for ref in (before_ref, after_ref):
+        claim_id, rev, problem = _parse_ref(ref)
+        if problem is not None:
+            return None, [problem]
+        refs.append((claim_id, rev))
+
+    doc, problems = _load(base)
+    if doc is None:
+        return None, problems
+    entries: list[Any] = []
+    unknown: list[Diagnostic] = []
+    for ref, (claim_id, rev) in zip((before_ref, after_ref), refs):
+        entry = _claim_entry(doc, claim_id, rev)
+        if entry is None:
+            unknown.append(
+                Diagnostic(
+                    "CLAIM.UNKNOWN",
+                    "error",
+                    subject=ref,
+                    hint=(
+                        f"no [[claim]] entry with id {claim_id!r} at revision {rev}"
+                        f" in {MANIFEST_NAME}"
+                    ),
+                )
+            )
+        entries.append(entry)
+    if unknown:
+        return None, unknown
+    before, after = entries
+
+    files: list[str] = []
+    bodies: list[Mapping[str, Any] | None] = []
+    absent: list[str] = []
+    for claim_id, rev in refs:
+        path = validate.protocol_path(base, claim_id, rev)
+        body = validate.load_protocol(base, claim_id, rev)
+        files.append(path.relative_to(base).as_posix() if path is not None else "")
+        bodies.append(body)
+        if body is None:
+            absent.append(f"{claim_id}@rev{rev}")
+
+    leaves: list[ProtocolLeafChange] = []
+    if not absent:
+        first = _protocol_leaves(bodies[0] or {})
+        second = _protocol_leaves(bodies[1] or {})
+        for path in sorted(set(first) | set(second)):
+            if first.get(path) == second.get(path):
+                continue
+            leaves.append(
+                ProtocolLeafChange(path, first.get(path, ""), second.get(path, ""))
+            )
+    return (
+        ClaimDiff(
+            before=before_ref.strip(),
+            after=after_ref.strip(),
+            fields=tuple(
+                FieldChange(name, _text(before, name), _text(after, name))
+                for name in DIFF_FIELDS
+            ),
+            protocol_files=(files[0], files[1]),
+            protocol_leaves=tuple(leaves),
+            protocol_missing=tuple(absent),
+        ),
+        [],
+    )
 
 
 # --- probes ----------------------------------------------------------------
