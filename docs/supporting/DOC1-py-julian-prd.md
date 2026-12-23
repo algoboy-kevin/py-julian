@@ -443,7 +443,7 @@ release is edited after publication.
 | `probe confirm\|refute <id>` | record an apparatus result; refutation cascades append-only | 0 / 2 | none |
 | `pin add\|verify\|gaps` | record a pin (single or collection), verify parents, verify local and remote | 0 / 2 | verify only |
 | `claim supersede <ID>@<rev> \| diff <a> <b>` | move a claim revision to superseded (anchor kept); show every field and the protocol leaf diff between two revisions | 0 / 2 | none |
-| `run record\|verify` | index a run from its manifest; attach a verification run | 0 / 2 | none |
+| `run record\|verify\|hash` | index a run from its manifest; attach a verification run; print code_rev/tree/slice_sha256/outputs_sha256 | 0 / 2 | none |
 | `check` | the eight fail-closed rules, manifest integrity and the README stage contract | 0 clean / 2 finding | none |
 | `doctor` | check plus unmanaged files, template drift, stale runs and handover, repo size, duplicate ids | 0 / 2 | none |
 | `release publish <id>` | gate on durability, digests, verdicts and README; write the immutable artifact locally | 0 / 2 | none |
