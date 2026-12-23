@@ -642,6 +642,22 @@ def _pin_report(verb: str, diagnostics) -> None:
     default=False,
     help="Re-record an existing pin against the current bytes instead of refusing it.",
 )
+@click.option(
+    "--incomplete",
+    "incomplete",
+    is_flag=True,
+    default=False,
+    help="Record the pin as partial (complete = false) without naming a gap.",
+)
+@click.option(
+    "--gaps",
+    "gaps_file",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings); each record is named in the manifest and the pin is partial."
+    ),
+)
 def add(
     name: str,
     paths,
@@ -654,6 +670,8 @@ def add(
     format_archive: str,
     format_working: str,
     replace: bool,
+    incomplete: bool,
+    gaps_file: str,
 ) -> None:
     """Record a pin and its parents in RESEARCH.toml (metadata only, no bytes moved)."""
     from julian import pins
@@ -669,6 +687,8 @@ def add(
         remote=remote,
         format_archive=format_archive,
         format_working=format_working,
+        gaps_file=gaps_file,
+        complete=False if incomplete else None,
         dataset=dataset,
         data_root=data_root,
         replace=replace,
@@ -691,16 +711,28 @@ def add(
     ),
 )
 @click.option(
+    "--revision",
+    default="",
+    help=(
+        "Revision an hf: remote is read at for this call, never recorded; default:"
+        " the pin's dataset revision, else the study HEAD."
+    ),
+)
+@click.option(
     "--data-root",
     "data_root",
     default=None,
     help="Explicit dataset root for this call; it never falls through to another root.",
 )
-def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
+def pin_verify(
+    name: str, check_remote: bool, revision: str, data_root: str | None
+) -> None:
     """Verify parents and local and remote bytes; a remote match records the flags."""
     from julian import pins
     from julian.model import Diagnostic
 
+    if revision and not check_remote:
+        raise click.UsageError("--revision needs --remote")
     root = _pin_root()
     dataset_root, _, findings = pins.resolve_pin(root, name, data_root=data_root)
     if dataset_root is None:
@@ -724,7 +756,13 @@ def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
     for finding in findings:
         if not finding.is_error:
             _pin_report("pin verify", [finding])
-    diagnostics = pins.verify(root, name, remote=check_remote, dataset_root=dataset_root)
+    diagnostics = pins.verify(
+        root,
+        name,
+        remote=check_remote,
+        dataset_root=dataset_root,
+        revision=revision,
+    )
     _pin_report("pin verify", diagnostics)
     where = "local and remote digests match" if check_remote else "local digests match"
     click.echo(f"{name} verified: {where} at {dataset_root}")
@@ -732,11 +770,23 @@ def pin_verify(name: str, check_remote: bool, data_root: str | None) -> None:
 
 @pin.command()
 @click.argument("name")
-def gaps(name: str) -> None:
+@click.option(
+    "--record",
+    "record",
+    default="",
+    help=(
+        "JSON file of gap records (a list of {start_ns, end_ns, channel} objects, or"
+        " gap strings) to record on the pin, then list its gaps."
+    ),
+)
+def gaps(name: str, record: str) -> None:
     """List the gaps that keep a collection pin incomplete."""
     from julian import pins
 
     root = _pin_root()
+    if record:
+        _pin_report("pin gaps", pins.record_gaps(root, name, record))
+        click.echo(f"{name}: gaps recorded")
     diagnostics = pins.gaps(root, name)
     _pin_report("pin gaps", diagnostics)
     if not diagnostics:

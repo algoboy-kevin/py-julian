@@ -35,7 +35,7 @@ Every verb below is implemented; an unimplemented one would exit `2` naming its 
 |---|---|---|
 | repository | `init`, `adopt`, `attach`, `catalog`, `alias` | create a study (github / hf / both), bring an existing checkout into the model, register it in the catalogue, record a rename |
 | research | `new`, `freeze`, `probe`, `run`, `release`, `retire`, `reopen` | spawn objects, freeze a Claim (falsifier + decision rule), record apparatus results, index runs, publish, retire, reopen |
-| pins | `pin add`, `pin verify [--remote]`, `pin gaps` | record members and digests; verify local bytes, or a recorded remote **at its revision** (a match writes `replicated` + `verified`) |
+| pins | `pin add [--incomplete] [--gaps <file>]`, `pin verify [--remote] [--revision]`, `pin gaps [--record <file>]` | record members, digests and declared gaps (a partial capture says so); verify local bytes, or a recorded remote **at its revision** (a match writes `replicated` + `verified`); `--revision` reads an `hf:` remote at a named revision without recording it |
 | datasets | `data status`, `data adopt`, `data fetch`, `data init` | where each dataset resolves on this machine; adopt a checkout; **the one verb that moves bytes** (preflight, consent, staging, digest-verified landing); render the dataset repository scaffold, `--refresh` to follow a re-pointed revision |
 | verification | `check`, `doctor`, `gate` | fail closed on the manifest, pins and runs; report what `check` cannot; print a transition verdict without performing it |
 | by design | `sync` | refuses — there is no transport verb. Only `data fetch` moves bytes, and only into the data root |
