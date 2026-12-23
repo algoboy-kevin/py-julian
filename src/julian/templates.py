@@ -858,6 +858,8 @@ def manifest_entry(
     created: str = "",
     name: str = "",
     dependency_kind: str = "release",
+    revision: int = 1,
+    supersedes: str = "",
 ) -> str:
     """Render the TOML fragment ``new <kind>`` appends to ``RESEARCH.toml``."""
     title = title or "TODO"
@@ -865,7 +867,7 @@ def manifest_entry(
         return f"""
 [[claim]]
 id = {_toml_str(ident)}
-rev = 1
+rev = {revision}
 state = "draft"
 statement = {_toml_str(title)}
 falsifier = "TODO: the observation that would refute the statement."
@@ -873,7 +875,7 @@ decision = "TODO: the rule that decides accept / refute / inconclusive."
 protocol = ""
 anchor = ""
 sha256 = ""
-supersedes = ""
+supersedes = {_toml_str(supersedes)}
 """
     if kind == "probe":
         return f"""
