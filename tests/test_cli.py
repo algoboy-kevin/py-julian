@@ -39,6 +39,7 @@ VERBS = (
     "data",
     "dataset",
     "handover",
+    "readme",
 )
 
 #: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
@@ -214,6 +215,7 @@ IMPLEMENTED = {
     "data",
     "dataset",
     "handover",
+    "readme",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)
