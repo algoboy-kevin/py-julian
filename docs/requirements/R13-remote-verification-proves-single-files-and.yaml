@@ -58,6 +58,16 @@ criteria:
     state: passed
     evidence: '"missing = pins._http_failure(401, url, token="")" -- tests/test_pins.py:1136'
     evidence_level: unit
+  - id: R13.7
+    text: >-
+      Given a pin with a recorded hf remote, when `julian pin verify <name> --remote --revision <sha>`
+      runs, then the remote is read at that revision for the call and nothing is recorded on the pin
+      (the override wins over a declared dataset revision); `--revision` without `--remote` is a usage
+      error (exit 2), and the PIN.REMOTE_UNVERIFIABLE hint names `--revision` and the dataset route
+      (julian dataset add ... --revision, data adopt, pin add --replace --dataset).
+    state: passed
+    evidence: '"assert seen == ["9abcdef"]" -- tests/test_pins.py:1561'
+    evidence_level: integration
 body: |
   The remote read stays an injected seam so the suite is offline: one fetcher for a single
   file and one lister for a collection. The collection digest is a pure function of the
