@@ -866,3 +866,90 @@ def test_unverified_remote_hint_names_the_revision_flag_and_the_dataset_fix() ->
     assert "julian dataset add" in hint
     assert "julian data adopt" in hint
     assert "--dataset" in hint
+
+
+# --- doctor: gitignored data and declared study code are managed -----------
+
+
+def test_doctor_does_not_report_a_gitignored_file_as_unmanaged() -> None:
+    facts = _facts(
+        files=_files() + (".gitignore", "npz/BTC/2026-10-08.npz", "stray.csv"),
+        gitignore="__pycache__/\n*.py[cod]\nnpz/\n",
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["stray.csv"]
+
+
+def test_doctor_honours_gitignore_negation_and_root_anchoring() -> None:
+    facts = _facts(
+        files=_files() + ("keep.tmp", "drop.tmp", "build/out.bin", "pkg/build/out.bin"),
+        gitignore="*.tmp\n!keep.tmp\n/build/\n",
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["keep.tmp", "pkg/build/out.bin"]
+
+
+def test_doctor_keeps_the_boundary_violation_when_docs_is_gitignored() -> None:
+    facts = _facts(files=_files() + ("docs/notes.md",), gitignore="docs/\n")
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.BOUNDARY") == ["docs/"]
+    assert "docs/notes.md" not in _subjects(diagnostics, "DOCTOR.UNMANAGED")
+
+
+def test_doctor_treats_conventional_code_roots_as_managed() -> None:
+    facts = _facts(
+        files=_files()
+        + ("src/etl/load.py", "tests/test_etl.py", "fixtures/tape.json")
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == []
+
+
+def test_doctor_treats_declared_study_code_roots_as_managed() -> None:
+    manifest = _manifest()
+    manifest["study"] = {"code": ["sweep_depth/", "pyproject.toml"]}
+    facts = _facts(
+        manifest=manifest,
+        files=_files() + ("sweep_depth/sweep.py", "pyproject.toml", "other/loose.py"),
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["other/loose.py"]
+
+
+def test_doctor_reads_gitignore_and_study_code_roots_from_disk(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    (repo / ".gitignore").write_text("npz/\n", encoding="utf-8")
+    (repo / "npz").mkdir()
+    (repo / "npz" / "2026-10-08.npz").write_bytes(b"x")
+    (repo / "sweep_depth").mkdir()
+    (repo / "sweep_depth" / "sweep.py").write_text("x = 1\n", encoding="utf-8")
+    with (repo / "RESEARCH.toml").open("a", encoding="utf-8") as handle:
+        handle.write('\n[study]\ncode = ["sweep_depth/"]\n')
+
+    facts, problems = validate.load_facts(repo)
+    assert problems == [] and facts is not None
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == []
+
+
+def test_unmanaged_hint_names_the_declared_code_roots() -> None:
+    diagnostics = validate.doctor(_facts(files=_files() + ("loose.py",)))
+
+    hint = next(
+        diagnostic.hint
+        for diagnostic in diagnostics
+        if diagnostic.code == "DOCTOR.UNMANAGED"
+    )
+    assert "[study] code" in hint
