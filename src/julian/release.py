@@ -45,9 +45,11 @@ __all__ = [
     "MANIFEST_NAME",
     "RELEASES_DIR",
     "PUBLISHED",
+    "SUPERSEDED",
     "CONCLUDED_STAGES",
     "artifact_path",
     "publish",
+    "supersede",
     "retire",
     "reopen",
 ]
@@ -60,6 +62,9 @@ RELEASES_DIR = "releases"
 
 #: The one Release state a new artifact is recorded in (PRD §6.3).
 PUBLISHED = "published"
+
+#: The state a Release enters when a successor replaces it (PRD §6.3).
+SUPERSEDED = "superseded"
 
 #: README stages a Release may be published from. ``retired`` is ``concluded``
 #: plus two sections (PRD §7), so it satisfies the concluded contract.
@@ -424,6 +429,20 @@ def publish(
     relative = _relative(target, base)
 
     if target.exists() or existing is not None:
+        if existing is not None and _text(existing.get("state")) != PUBLISHED:
+            recorded_state = _text(existing.get("state"))
+            return "", [
+                Diagnostic(
+                    "RELEASE.IMMUTABLE",
+                    "error",
+                    subject=release_id,
+                    hint=(
+                        f"release {release_id} is {recorded_state}; a Release that has"
+                        " left published is history and is never republished — publish a"
+                        " new id (R7.2)"
+                    ),
+                )
+            ]
         stored = target.read_text(encoding="utf-8") if target.exists() else ""
         if stored and stored != text:
             return "", [
@@ -470,6 +489,169 @@ def publish(
     if problems:
         return "", _sorted(problems)
     return relative, []
+
+
+# --- supersede --------------------------------------------------------------
+
+
+def _release_index(facts: validate.Facts) -> dict[str, Mapping[str, Any]]:
+    """Map every declared Release id to its ``[[release]]`` entry."""
+    return {
+        _text(entry.get("id")): entry
+        for entry in facts.entries("release")
+        if _text(entry.get("id"))
+    }
+
+
+def _known_ids(index: Mapping[str, Any]) -> str:
+    """Return the declared Release ids as a hint fragment."""
+    return ", ".join(sorted(index)) or "none declared"
+
+
+def _supersede_diagnostics(
+    facts: validate.Facts, release_id: str, by: str
+) -> list[Diagnostic]:
+    """Every reason ``release_id`` may not be superseded by ``by``."""
+    index = _release_index(facts)
+    known = _known_ids(index)
+    diagnostics: list[Diagnostic] = []
+
+    target = index.get(release_id)
+    if target is None:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=release_id,
+                hint=(
+                    f"release {release_id!r} is not declared in the manifest ({known});"
+                    " supersede names a Release that exists (PRD §8)"
+                ),
+            )
+        )
+    else:
+        state = _text(target.get("state"))
+        if not can_transition("release", state, SUPERSEDED):
+            diagnostics.append(
+                Diagnostic(
+                    "RELEASE.NOT_PUBLISHED",
+                    "error",
+                    subject=release_id,
+                    hint=(
+                        f"release {release_id} is {state or 'in no state'}; only a"
+                        " published Release is superseded, and a superseded or retracted"
+                        " one is never edited again (PRD §6.3, R7.2)"
+                    ),
+                )
+            )
+
+    if not by:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.SUPERSEDE_BY",
+                "error",
+                subject=release_id,
+                hint=(
+                    "supersede needs --by naming the published successor Release"
+                    " (PRD §6.3, R7.2)"
+                ),
+            )
+        )
+    elif by == release_id:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.SUPERSEDE_SELF",
+                "error",
+                subject=release_id,
+                hint=(
+                    f"release {release_id} cannot supersede itself; name the successor"
+                    " Release (PRD §6.3)"
+                ),
+            )
+        )
+    elif by not in index:
+        diagnostics.append(
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=by,
+                hint=(
+                    f"--by names {by!r}, which the manifest does not declare as a Release"
+                    f" ({known}); publish the successor before superseding (PRD §8)"
+                ),
+            )
+        )
+    else:
+        successor_state = _text(index[by].get("state"))
+        if successor_state != PUBLISHED:
+            diagnostics.append(
+                Diagnostic(
+                    "RELEASE.NOT_PUBLISHED",
+                    "error",
+                    subject=by,
+                    hint=(
+                        f"--by names release {by}, which is"
+                        f" {successor_state or 'in no state'}; the successor must be a"
+                        " published Release (PRD §6.3, R7.2)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
+def supersede(
+    root: str | Path, release_id: str, *, by: str = ""
+) -> tuple[str, list[Diagnostic]]:
+    """Mark a published Release superseded by a published successor.
+
+    Returns ``("superseded", [])`` when the transition happened and
+    ``("", diagnostics)`` when it was refused. Only the manifest's
+    ``[[release]]`` entry moves — its state becomes ``superseded`` and it
+    records ``superseded_by`` — while both artifacts stay byte-identical
+    (R7.2).
+    """
+    base = Path(root)
+    release_id = _text(release_id)
+    by = _text(by)
+    if not release_id:
+        return "", [
+            Diagnostic(
+                "RELEASE.ID",
+                "error",
+                subject="",
+                hint="a Release needs an id; the artifact is releases/<id>.json",
+            )
+        ]
+
+    facts, problems = validate.load_facts(base)
+    if facts is None:
+        return "", _sorted(problems)
+    shape_errors = [diagnostic for diagnostic in problems if diagnostic.is_error]
+    if shape_errors:
+        return "", _sorted(shape_errors)
+
+    document, load_problems = manifest.load(base / MANIFEST_NAME)
+    if document is None:
+        return "", _sorted(load_problems)
+
+    diagnostics = _supersede_diagnostics(facts, release_id, by)
+    if diagnostics:
+        return "", _sorted(diagnostics)
+
+    entry = _index_entry(document, release_id)
+    if entry is None:
+        return "", [
+            Diagnostic(
+                "RELEASE.UNKNOWN",
+                "error",
+                subject=release_id,
+                hint=f"release {release_id!r} is not declared in the manifest",
+            )
+        ]
+    entry["state"] = SUPERSEDED
+    entry["superseded_by"] = by
+    manifest.dump(document, base / MANIFEST_NAME)
+    return SUPERSEDED, []
 
 
 # --- retire -----------------------------------------------------------------

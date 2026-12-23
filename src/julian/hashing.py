@@ -38,6 +38,13 @@ Both are JSON-shaped mappings. Their digest is :func:`sha256_text` of
 ``json.dumps(value, sort_keys=True, separators=(",", ":"))`` after empty values
 (``None``, ``""``, empty list/mapping, recursively) are dropped — so adding a
 key whose value is empty cannot change a lock, and key order never matters.
+
+Run outputs
+-----------
+A run's ``outputs_sha256`` is :func:`outputs_digest` of its outputs path: a
+single file hashes its own bytes, a directory hashes the collection manifest of
+every file under it relative to the directory, so the digest does not depend on
+where the run directory lives or on filesystem ordering.
 """
 
 from __future__ import annotations
@@ -61,6 +68,7 @@ __all__ = [
     "collection_digest_from_lines",
     "collection_text",
     "collection_digest",
+    "outputs_digest",
     "verify_file",
     "slice_digest",
     "protocol_digest",
@@ -242,6 +250,45 @@ def collection_digest(
     if diagnostics:
         return "", diagnostics
     return sha256_text(text), []
+
+
+def _directory_members(root: Path) -> tuple[list[str], list[Diagnostic]]:
+    """Every regular file under ``root`` as a sorted POSIX relative path."""
+    try:
+        members = sorted(
+            child.relative_to(root).as_posix()
+            for child in root.rglob("*")
+            if child.is_file()
+        )
+    except OSError as exc:
+        return [], [
+            Diagnostic(
+                "PIN.UNREADABLE",
+                "error",
+                subject=str(root),
+                hint=f"outputs directory could not be listed: {exc}",
+            )
+        ]
+    return members, []
+
+
+def outputs_digest(path: str | os.PathLike[str]) -> tuple[str, list[Diagnostic]]:
+    """Return ``(digest, diagnostics)`` for a run's outputs file or directory.
+
+    A single file hashes its own bytes (:func:`sha256_file`); a directory hashes
+    the collection manifest of every file under it, relative to the directory
+    (:func:`collection_digest`), so the digest is independent of where the run
+    directory lives and of the order the filesystem lists entries. A missing
+    path is ``PIN.MISSING`` and an unreadable directory ``PIN.UNREADABLE``,
+    both with the digest ``""``.
+    """
+    target = Path(path)
+    if target.is_dir():
+        members, problems = _directory_members(target)
+        if problems:
+            return "", problems
+        return collection_digest(target, members)
+    return sha256_file(target)
 
 
 # --- verification ----------------------------------------------------------

@@ -1575,3 +1575,286 @@ def test_cli_pin_verify_refuses_revision_without_remote(
 
     assert result.exit_code == 2
     assert "--remote" in _stderr(result)
+
+
+# --- verify --remote: retry on transient failures ---------------------------
+
+
+def test_a_transient_remote_failure_is_retried_until_the_read_matches(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """A timed-out read is retried with backoff; the later match writes the flags."""
+    root, _, members = _dataset_repo(tmp_path, collection=False)
+    payload = (root / members[0]).read_bytes()
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(url: str) -> bytes:
+        calls.append(url)
+        if len(calls) < 3:
+            raise TimeoutError("The read operation timed out")
+        return payload
+
+    assert pins.verify(root, "raw_pin", fetcher=flaky, sleep=waits.append) == []
+    assert len(calls) == 3
+    assert waits == [pins.REMOTE_BACKOFF, pins.REMOTE_BACKOFF * 2]
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is True
+    assert entry["verified"] is True
+
+
+def test_a_transient_failure_that_persists_reports_unverifiable_after_the_attempts(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    before = _manifest_bytes(root)
+    calls: list[str] = []
+
+    def unreachable(url: str) -> bytes:
+        calls.append(url)
+        raise OSError(65, "No route to host")
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=unreachable, sleep=lambda _: None)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert len(calls) == pins.REMOTE_RETRIES + 1
+    assert f"after {pins.REMOTE_RETRIES + 1} attempts" in diagnostics[0].hint
+    assert "No route to host" in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_zero_retries_reads_once_and_reports_the_failure(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def unreachable(url: str) -> bytes:
+        calls.append(url)
+        raise TimeoutError("The read operation timed out")
+
+    diagnostics = pins.verify(
+        root, "raw_pin", fetcher=unreachable, retries=0, sleep=waits.append
+    )
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert len(calls) == 1
+    assert waits == []
+    assert "attempts" not in diagnostics[0].hint
+
+
+def test_a_transient_listing_failure_is_retried_and_the_collection_matches(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) == 1:
+            raise OSError(65, "No route to host")
+        return listing
+
+    assert pins.verify(root, "raw_pin", lister=flaky, sleep=waits.append) == []
+    assert len(calls) == 2
+    assert waits == [pins.REMOTE_BACKOFF]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_a_definitive_seam_failure_is_read_once_and_never_sleeps(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def refused(url: str) -> bytes:
+        calls.append(url)
+        raise pins.RemoteReadError("PIN.REMOTE_AUTH", "the token was refused (HTTP 401)")
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=refused, sleep=waits.append)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_AUTH"]
+    assert len(calls) == 1
+    assert waits == []
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 410])
+def test_a_definitive_http_status_is_not_marked_retryable(code: int) -> None:
+    url = "https://huggingface.co/datasets/o/r/resolve/main/a.csv"
+    failure = pins._http_failure(code, url, token="hf_secret")
+    assert failure.transient is False
+
+
+@pytest.mark.parametrize("code", [408, 429, 500, 502, 503, 504])
+def test_a_transient_http_status_is_marked_retryable(code: int) -> None:
+    url = "https://huggingface.co/datasets/o/r/resolve/main/a.csv"
+    failure = pins._http_failure(code, url, token="hf_secret")
+    assert failure.code == "PIN.REMOTE_UNVERIFIABLE"
+    assert failure.transient is True
+
+
+def test_the_http_entry_point_marks_a_transport_failure_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+    import urllib.request
+
+    def boom(self, request, data=None, timeout=None):
+        raise urllib.error.URLError(TimeoutError("The read operation timed out"))
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", boom)
+    with pytest.raises(pins.RemoteReadError) as raised:
+        pins._http_open(
+            "https://huggingface.co/datasets/o/r/resolve/main/a.csv", "", 1.0
+        )
+    assert raised.value.code == "PIN.REMOTE_UNVERIFIABLE"
+    assert raised.value.transient is True
+
+
+def test_cli_pin_verify_remote_retries_a_transient_failure(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI default retries a transient read and records the match."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) < 3:
+            raise TimeoutError("The read operation timed out")
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", flaky)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--remote", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert len(calls) == 3
+    assert waits == [pins.REMOTE_BACKOFF, pins.REMOTE_BACKOFF * 2]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_retries_n_bounds_the_attempts(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) == 1:
+            raise TimeoutError("The read operation timed out")
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", flaky)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries",
+            "1",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert len(calls) == 2
+    assert waits == [pins.REMOTE_BACKOFF]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_retries_zero_fails_on_the_first_transient_error(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def unreachable(remote: str, revision: str):
+        calls.append(revision)
+        raise OSError(65, "No route to host")
+
+    monkeypatch.setattr(pins, "_urllib_lister", unreachable)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries",
+            "0",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "PIN.REMOTE_UNVERIFIABLE" in _stderr(result)
+    assert len(calls) == 1
+    assert waits == []
+    assert _entries(root)["raw_pin"]["verified"] is False
+
+
+def test_cli_pin_verify_refuses_retries_without_remote(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--retries", "2", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 2
+    assert "--retries needs --remote" in _stderr(result)
+
+
+def test_cli_pin_verify_refuses_a_negative_retry_count(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries=-1",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--retries" in _stderr(result)
