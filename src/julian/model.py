@@ -26,6 +26,7 @@ __all__ = [
     "RUN_STATES",
     "FINDING_STATES",
     "VERDICT_STATES",
+    "VERDICT_OUTCOMES",
     "REVIEW_STATES",
     "RELEASE_STATES",
     "HANDOVER_STATES",
@@ -49,6 +50,7 @@ __all__ = [
     "can_transition",
     "next_states",
     "weaker_tier",
+    "verdict_outcome",
 ]
 
 # --- states (PRD §6.3, §8) -------------------------------------------------
@@ -61,6 +63,8 @@ RUN_CLASSES = ("exploratory", "confirmatory", "verification")
 RUN_STATES = ("recorded", "verified", "failed", "incomplete", "invalidated")
 FINDING_STATES = ("provisional", "attested", "invalidated")
 VERDICT_STATES = ("proposed", "accepted", "superseded", "invalidated")
+VERDICT_OUTCOMES = ("accept", "refute", "inconclusive")
+VERDICT_OUTCOME_ALIASES = {"accepted": "accept", "refuted": "refute"}
 REVIEW_STATES = ("open", "resolved", "waived")
 RELEASE_STATES = ("published", "superseded", "retracted")
 HANDOVER_STATES = ("current", "stale")
@@ -80,6 +84,13 @@ def weaker_tier(a: str, b: str) -> str:
         if tier not in TIER_RANK:
             raise ValueError(f"unknown evidence tier: {tier!r}")
     return a if TIER_RANK[a] <= TIER_RANK[b] else b
+
+
+def verdict_outcome(value: Any) -> str:
+    """The canonical Verdict outcome for a recorded value, or ``""`` when it is not one."""
+    text = str(value or "").strip().lower()
+    text = VERDICT_OUTCOME_ALIASES.get(text, text)
+    return text if text in VERDICT_OUTCOMES else ""
 
 
 # --- lifecycles (PRD §6.3) -------------------------------------------------
@@ -370,6 +381,7 @@ class Verdict(_Table):
     id: str = ""
     claim: str = ""
     state: str = ""
+    outcome: str = ""
     tier: str = ""
     establishes: str = ""
     does_not_establish: str = ""

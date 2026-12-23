@@ -15,6 +15,7 @@ The rules and their codes (``subject`` is always an object id, never a path):
    been verified.
 2. ``FINDING.ORPHAN`` — a Finding whose Run is missing, failed, incomplete,
    invalidated, or exploratory (when the Finding is attested).
+   ``FINDING.TODO`` — an attested Finding still holding a template placeholder.
 3. ``RUN.DIRTY_TREE`` — a confirmatory **or verification** run from a dirty
    tree (PRD §6.4 rule 3 names both; ``runs.py`` covers confirmatory only).
 4. ``CLAIM.UNFROZEN`` / ``CLAIM.PROTOCOL_DRIFT`` — a confirmatory run against an
@@ -25,7 +26,10 @@ The rules and their codes (``subject`` is always an object id, never a path):
    is not confirmed.
 6. ``VERDICT.TIER`` / ``VERDICT.NO_FINDING`` — a Verdict above its weakest cited
    Finding or an unresolved ablation ceiling, or one that cites nothing while
-   claiming more than inconclusive.
+   claiming more than inconclusive. ``VERDICT.OUTCOME`` — an outcome outside
+   accept / refute / inconclusive. ``VERDICT.NON_CLAIMS`` — an accepted Verdict
+   with no does-not-establish section. ``VERDICT.TODO`` — an accepted Verdict,
+   or a Finding it cites, still holding a template placeholder.
 7. ``RELEASE.UNVERIFIED_PIN`` / ``RELEASE.LOCAL_ONLY_OUTPUT`` /
    ``RELEASE.MANIFEST_DRIFT`` — a Release (or a retirement) over an unverified
    pin, a local-only Finding output, or a run manifest that no longer matches
@@ -63,7 +67,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from julian import hashing, manifest, pins, readme, runs, templates
-from julian.model import TIER_RANK, Diagnostic
+from julian.model import TIER_RANK, VERDICT_OUTCOMES, Diagnostic, verdict_outcome
 
 __all__ = [
     "Facts",
@@ -84,6 +88,7 @@ __all__ = [
     "doctor",
     "gate",
     "release_gate",
+    "verdict_gate",
     "prospective_release",
     "release_scope",
     "CONCLUDED_STAGES",
@@ -300,6 +305,34 @@ def _ids(value: Any) -> list[str]:
 def _flag(value: Any) -> bool:
     """Truthiness that treats a missing key as false."""
     return bool(_plain(value))
+
+
+#: The marker `new <kind>` writes into a field the template cannot fill (R5, R6).
+TODO_PLACEHOLDER = "TODO"
+
+
+def _is_placeholder(value: Any) -> bool:
+    """True when ``value`` is the ``TODO`` text a template leaves behind."""
+    text = _text(value)
+    return text == TODO_PLACEHOLDER or text.startswith(TODO_PLACEHOLDER + ":")
+
+
+def _placeholder_fields(obj: Any, prefix: str = "") -> list[str]:
+    """Dotted paths of the fields in ``obj`` that still hold a TODO placeholder."""
+    plain = _plain(obj)
+    if isinstance(plain, Mapping):
+        return [
+            path
+            for key, value in plain.items()
+            for path in _placeholder_fields(value, f"{prefix}{key}.")
+        ]
+    if isinstance(plain, (list, tuple)):
+        return [
+            path
+            for index, item in enumerate(plain)
+            for path in _placeholder_fields(item, f"{prefix}{index}.")
+        ]
+    return [prefix.rstrip(".")] if _is_placeholder(plain) else []
 
 
 def _claim_ref(value: Any) -> tuple[str, int | None]:
@@ -623,6 +656,21 @@ def _rule_findings(facts: Facts) -> list[Diagnostic]:
         state = _text(finding.get("state"))
         if state == "invalidated":
             continue
+        if state == "attested":
+            placeholders = _placeholder_fields(finding)
+            if placeholders:
+                diagnostics.append(
+                    Diagnostic(
+                        "FINDING.TODO",
+                        "error",
+                        subject=finding_id,
+                        hint=(
+                            f"finding {finding_id} is attested but still holds the"
+                            f" template's TODO in {', '.join(placeholders)}; a Finding"
+                            " records what its run measured (R5)"
+                        ),
+                    )
+                )
         run_id = _text(finding.get("run"))
         run = run_index.get(run_id)
         reason = ""
@@ -877,12 +925,62 @@ def _ablation_ceiling(obj: Mapping[str, Any]) -> int | None:
     return min(ceilings) if ceilings else None
 
 
+def _accepted_placeholders(
+    verdict: Mapping[str, Any],
+    verdict_id: str,
+    findings: Mapping[str, Mapping[str, Any]],
+) -> list[Diagnostic]:
+    """``VERDICT.TODO`` — an accepted Verdict, or a Finding it cites, still saying TODO.
+
+    Acceptance is what turns a proposed template into a judgement, so an accepted
+    Verdict that still holds the template's placeholder — or rests on a Finding
+    that does — has not adjudicated anything (R5, R6).
+    """
+    diagnostics: list[Diagnostic] = []
+    held = _placeholder_fields(verdict)
+    if held:
+        diagnostics.append(
+            Diagnostic(
+                "VERDICT.TODO",
+                "error",
+                subject=verdict_id,
+                hint=(
+                    f"verdict {verdict_id} is accepted but still holds the template's"
+                    f" TODO in {', '.join(held)}; an accepted Verdict states what the"
+                    " findings establish and what they do not (R6)"
+                ),
+            )
+        )
+    for finding_id in _ids(verdict.get("findings")):
+        finding = findings.get(finding_id)
+        if finding is None:
+            continue
+        held = _placeholder_fields(finding)
+        if held:
+            diagnostics.append(
+                Diagnostic(
+                    "VERDICT.TODO",
+                    "error",
+                    subject=verdict_id,
+                    hint=(
+                        f"verdict {verdict_id} is accepted but cites finding"
+                        f" {finding_id}, which still holds the template's TODO in"
+                        f" {', '.join(held)}; an accepted Verdict rests on recorded"
+                        " Findings (R5, R6)"
+                    ),
+                )
+            )
+    return diagnostics
+
+
 def _rule_verdicts(facts: Facts) -> list[Diagnostic]:
     """Rule 6 — tier monotonicity and the nothing-cited Verdict.
 
     A Verdict is no stronger than the weakest Finding it cites and no stronger
     than an unresolved ablation ceiling. A Verdict that cites nothing may only be
     inconclusive; anything else is a claim without evidence (PRD §6.4 rule 6).
+    An outcome is one of accept / refute / inconclusive; an accepted Verdict
+    carries its non-claims and no template placeholder (R6).
     """
     diagnostics: list[Diagnostic] = []
     findings = {
@@ -894,10 +992,38 @@ def _rule_verdicts(facts: Facts) -> list[Diagnostic]:
         verdict_id = _text(verdict.get("id"))
         if not verdict_id:
             continue
+        recorded = _text(verdict.get("outcome"))
+        outcome = verdict_outcome(recorded)
+        if recorded and not outcome:
+            diagnostics.append(
+                Diagnostic(
+                    "VERDICT.OUTCOME",
+                    "error",
+                    subject=verdict_id,
+                    hint=(
+                        f"verdict {verdict_id} records outcome {recorded!r}; an outcome"
+                        f" is one of {', '.join(VERDICT_OUTCOMES)}"
+                    ),
+                )
+            )
+        if _text(verdict.get("state")) == "accepted":
+            if not _text(verdict.get("does_not_establish")):
+                diagnostics.append(
+                    Diagnostic(
+                        "VERDICT.NON_CLAIMS",
+                        "error",
+                        subject=verdict_id,
+                        hint=(
+                            f"verdict {verdict_id} is accepted but states nothing it"
+                            " does not establish; an accepted Verdict carries its"
+                            " non-claims (PRD §6.3, R6.1)"
+                        ),
+                    )
+                )
+            diagnostics.extend(_accepted_placeholders(verdict, verdict_id, findings))
         verdict_rank = _tier_rank(verdict.get("tier"))
         cited = _ids(verdict.get("findings"))
         if not cited:
-            outcome = _text(verdict.get("outcome") or verdict.get("conclusion"))
             if outcome == "inconclusive" and (verdict_rank or 0) == 0:
                 continue
             diagnostics.append(
@@ -1345,6 +1471,49 @@ def release_gate(facts: Facts, entry: Mapping[str, Any]) -> list[Diagnostic]:
     )
     diagnostics.extend(_release_evidence_diagnostic(entry))
     diagnostics.extend(_handover_diagnostics(graded, "error"))
+    return _sorted(diagnostics)
+
+
+# --- verdict acceptance: the prospective acceptance -------------------------
+
+
+def _with_verdict(facts: Facts, entry: Mapping[str, Any]) -> Facts:
+    """Return ``facts`` with ``entry`` recorded as its Verdict in the manifest."""
+    document = dict(facts.manifest)
+    verdict_id = _text(entry.get("id"))
+    entries = [
+        existing
+        for existing in document.get("verdict", []) or []
+        if _text(existing.get("id")) != verdict_id
+    ]
+    entries.append(_plain(entry))
+    document["verdict"] = entries
+    return replace(facts, manifest=document)
+
+
+def verdict_gate(facts: Facts, entry: Mapping[str, Any]) -> list[Diagnostic]:
+    """Every reason ``entry`` may not be recorded as an accepted Verdict (R5.2, R6.1).
+
+    The Verdict, Finding and Review rules are evaluated over a **prospective**
+    manifest — the same one with this Verdict accepted — so ``VERDICT.NO_FINDING``,
+    ``VERDICT.TIER``, ``VERDICT.OUTCOME``, ``VERDICT.NON_CLAIMS``, ``VERDICT.TODO``,
+    ``FINDING.ORPHAN``, ``FINDING.TODO`` and ``REVIEW.BLOCKING`` come from the
+    engine ``julian check`` prints, not from a second copy of the rules that could
+    drift away from it. Only the diagnostics about this Verdict and the Findings
+    it cites are returned: an unrelated object's problem is ``check``'s to report,
+    not a refusal to accept.
+    """
+    verdict_id = _text(entry.get("id"))
+    cited = set(_ids(entry.get("findings")))
+    diagnostics: list[Diagnostic] = []
+    for diagnostic in evaluate(_with_verdict(facts, entry)):
+        if not diagnostic.is_error:
+            continue
+        if diagnostic.code.startswith(("VERDICT.", "REVIEW.")):
+            if diagnostic.subject == verdict_id:
+                diagnostics.append(diagnostic)
+        elif diagnostic.code.startswith("FINDING.") and diagnostic.subject in cited:
+            diagnostics.append(diagnostic)
     return _sorted(diagnostics)
 
 
