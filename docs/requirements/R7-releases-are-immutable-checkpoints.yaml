@@ -28,4 +28,13 @@ criteria:
     state: passed
     evidence: '"assert gated.exit_code == 2" -- tests/test_release_retire.py:797'
     evidence_level: integration
+  - id: R7.4
+    text: >-
+      Given a stale [handover] table (or none), when `julian handover touch` runs, then `updated` is a
+      UTC instant after the newest run's recorded moment, `fresh_against` is the latest Release by
+      `at` (or the --against id), state = current, and DOC.HANDOVER_STALE clears; --against naming a
+      Release the manifest does not declare is HANDOVER.UNKNOWN_RELEASE (exit 2, manifest unchanged).
+    state: passed
+    evidence: '"assert result.stdout.strip() == f"handover: updated {updated}, fresh_against REL1"" -- tests/test_handover.py:288'
+    evidence_level: integration
 body: ''

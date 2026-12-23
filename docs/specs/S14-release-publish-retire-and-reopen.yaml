@@ -7,4 +7,4 @@ needs: ["S7", "S10"]
 paths: ["src/julian/release.py"]
 blocked: false
 body: |
-  Publication gates on verified pins, durable outputs, adjudicated claims, manifest digests, the README stage, blocking Reviews and handover freshness, reporting every blocker at once. An id is never republished with different bytes. Retirement requires a published Release and replicated pins, names the offending pin, and deletes nothing; reopen appends to the history.
+  Publication gates on verified pins, durable outputs, adjudicated claims, manifest digests, the README stage, blocking Reviews and handover freshness, reporting every blocker at once. Handover freshness is recorded by `julian handover touch` (updated = a UTC instant, fresh_against = the latest Release), the one write path for the `[handover]` table. An id is never republished with different bytes. Retirement requires a published Release and replicated pins, names the offending pin, and deletes nothing; reopen appends to the history.
