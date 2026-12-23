@@ -37,4 +37,16 @@ criteria:
     state: passed
     evidence: '"assert result.stdout.strip() == f"handover: updated {updated}, fresh_against REL1"" -- tests/test_handover.py:288'
     evidence_level: integration
+  - id: R7.5
+    text: >-
+      Given a published Release whose recorded readme_sha256 differs from the working README.md,
+      when `julian check` runs, then RELEASE.README_DRIFT is reported as a warning naming the latest
+      published Release and both digests and check still exits 0; and given a published Release and a
+      later published Release, when `julian release supersede REL1 --by REL2` runs, then REL1's
+      manifest entry becomes state = superseded with superseded_by = REL2 while both artifacts stay
+      byte-identical, and an unknown, non-published or self target is refused (exit 2, manifest
+      unchanged); a superseded id can never be republished (RELEASE.IMMUTABLE).
+    state: passed
+    evidence: '"assert "RELEASE.README_DRIFT r1:" in result.output" -- tests/test_release_retire.py:899'
+    evidence_level: integration
 body: ''
