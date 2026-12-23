@@ -140,8 +140,19 @@ MANAGED_ROOT_FILES = frozenset(
     {"RESEARCH.toml", "README.md", "run.py", "Makefile", ".gitignore"}
 )
 
-#: Directories a research repository owns (PRD §2.3, §7, §8).
-MANAGED_PREFIXES = ("notes/", "data/", "runs/", "releases/", "deps/", "experiments/")
+#: Directories a research repository owns (PRD §2.3, §7, §8); the repository
+#: owns code too (PRD §2), so the conventional code roots are managed.
+MANAGED_PREFIXES = (
+    "notes/",
+    "data/",
+    "runs/",
+    "releases/",
+    "deps/",
+    "experiments/",
+    "src/",
+    "tests/",
+    "fixtures/",
+)
 
 #: A directory that is always a boundary violation, never "unmanaged" (PRD §2.3).
 BOUNDARY_PREFIXES = ("docs/", ".david/")
@@ -217,9 +228,10 @@ class Facts:
     exists now (the Release records the digest it froze). ``output_durability``
     maps a Finding output digest to whether a durable copy exists; an absent
     entry means "not recorded", which is never an error. ``files`` is a
-    repository-relative directory listing for :func:`doctor` and ``now`` is the
-    clock reference for the 24 h staleness rule (``None`` reads the clock —
-    :func:`evaluate` never consults it).
+    repository-relative directory listing for :func:`doctor`, ``gitignore`` the
+    root ``.gitignore`` body whose ignored paths are not repository content, and
+    ``now`` is the clock reference for the 24 h staleness rule (``None`` reads
+    the clock — :func:`evaluate` never consults it).
     """
 
     manifest: Mapping[str, Any] = field(default_factory=dict)
@@ -233,6 +245,7 @@ class Facts:
     manifest_digests: Mapping[str, str] = field(default_factory=dict)
     output_durability: Mapping[str, bool] = field(default_factory=dict)
     files: Sequence[str] = ()
+    gitignore: str = ""
     now: _dt.datetime | None = None
     pin_datasets: Mapping[str, str] = field(default_factory=dict)
     pin_source_gaps: Mapping[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
@@ -2061,9 +2074,109 @@ def evaluate(facts: Facts) -> list[Diagnostic]:
 # --- doctor ----------------------------------------------------------------
 
 
+def _gitignore_glob(pattern: str) -> str:
+    """Translate one ``.gitignore`` glob to a regular expression."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if pattern.startswith("**/", index):
+                parts.append("(?:.*/)?")
+                index += 3
+            elif pattern.startswith("**", index):
+                parts.append(".*")
+                index += 2
+            else:
+                parts.append("[^/]*")
+                index += 1
+        elif char == "?":
+            parts.append("[^/]")
+            index += 1
+        elif char == "[":
+            close = pattern.find("]", index + 1)
+            if close == -1:
+                parts.append(re.escape(char))
+                index += 1
+            else:
+                body = pattern[index + 1 : close]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                parts.append(f"[{body}]")
+                index = close + 1
+        else:
+            parts.append(re.escape(char))
+            index += 1
+    return "".join(parts)
+
+
+_GitignoreRule = tuple[bool, bool, bool, re.Pattern[str]]
+
+
+def _gitignore_rules(text: str) -> tuple[_GitignoreRule, ...]:
+    """Parse a root ``.gitignore`` body into ``(negated, dir_only, anchored, regex)`` rules."""
+    rules: list[_GitignoreRule] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line or line.startswith("#"):
+            continue
+        negated = line.startswith("!")
+        if negated:
+            line = line[1:]
+        directory_only = line.endswith("/")
+        anchored = line.startswith("/") or "/" in line.rstrip("/")
+        line = line.lstrip("/").rstrip("/")
+        if not line:
+            continue
+        rules.append((negated, directory_only, anchored, re.compile(_gitignore_glob(line))))
+    return tuple(rules)
+
+
+def _matches_gitignore(path: str, is_directory: bool, rules: tuple[_GitignoreRule, ...]) -> bool:
+    ignored = False
+    name = path.rsplit("/", 1)[-1]
+    for negated, directory_only, anchored, pattern in rules:
+        if directory_only and not is_directory:
+            continue
+        if pattern.fullmatch(path if anchored else name):
+            ignored = not negated
+    return ignored
+
+
+def _is_gitignored(path: str, rules: tuple[_GitignoreRule, ...]) -> bool:
+    parts = path.split("/")
+    for depth in range(1, len(parts)):
+        if _matches_gitignore("/".join(parts[:depth]), True, rules):
+            return True
+    return _matches_gitignore(path, False, rules)
+
+
+def _study_code_roots(manifest_doc: Mapping[str, Any]) -> tuple[str, ...]:
+    """The ``[study] code`` roots of a manifest, normalised without leading or trailing slashes."""
+    study = manifest_doc.get("study")
+    if not isinstance(study, Mapping):
+        return ()
+    roots = study.get("code")
+    if not isinstance(roots, (list, tuple)):
+        return ()
+    normalised: list[str] = []
+    for raw in roots:
+        if not isinstance(raw, str):
+            continue
+        root = raw.replace("\\", "/").strip().strip("/")
+        while root.startswith("./"):
+            root = root[2:]
+        if not root or ".." in root.split("/"):
+            continue
+        normalised.append(root)
+    return tuple(normalised)
+
+
 def _doctor_files(facts: Facts) -> list[Diagnostic]:
     """Doctor — unmanaged files, the ``docs/`` boundary and a second README."""
     diagnostics: list[Diagnostic] = []
+    gitignore_rules = _gitignore_rules(facts.gitignore)
+    code_roots = _study_code_roots(facts.manifest)
     seen_boundary = False
     seen_duplicate = False
     for raw in facts.files:
@@ -2103,6 +2216,10 @@ def _doctor_files(facts: Facts) -> list[Diagnostic]:
                 seen_duplicate = True
         if path in MANAGED_ROOT_FILES or path.startswith(MANAGED_PREFIXES):
             continue
+        if _is_gitignored(path, gitignore_rules):
+            continue
+        if any(path == root or path.startswith(root + "/") for root in code_roots):
+            continue
         diagnostics.append(
             Diagnostic(
                 "DOCTOR.UNMANAGED",
@@ -2110,8 +2227,9 @@ def _doctor_files(facts: Facts) -> list[Diagnostic]:
                 subject=path,
                 hint=(
                     "this file is not part of a julian repository (PRD §8): manifest,"
-                    " README.md, notes/, data/, runs/, releases/ and deps/ are managed;"
-                    " move it under notes/ or remove it"
+                    " README.md, notes/, data/, runs/, releases/, deps/, src/, tests/"
+                    " and fixtures/ are managed; move it under notes/, declare its root"
+                    " under [study] code in RESEARCH.toml, or remove it"
                 ),
             )
         )
@@ -2533,6 +2651,7 @@ def load_facts(root: str | Path) -> tuple[Facts | None, list[Diagnostic]]:
         manifest_digests=manifest_digests,
         output_durability={},
         files=_list_files(base),
+        gitignore=_read_text(base / ".gitignore"),
         now=None,
         pin_datasets=pin_datasets,
         pin_source_gaps=pin_source_gaps,

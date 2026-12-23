@@ -532,6 +532,45 @@ def validate_shape(doc: Any) -> list[Diagnostic]:
             )
         )
 
+    diagnostics.extend(_study_shape_diagnostics(doc))
     diagnostics.extend(_entry_shape_diagnostics(doc))
     diagnostics.extend(_duplicate_diagnostics(doc))
     return diagnostics
+
+
+def _is_relative_root(value: str) -> bool:
+    root = value.replace("\\", "/").strip()
+    if not root or root.startswith("/"):
+        return False
+    return ".." not in root.strip("/").split("/")
+
+
+def _study_shape_diagnostics(doc: Any) -> list[Diagnostic]:
+    """``[study]`` is optional; when present it is a table whose ``code`` is an array of roots."""
+    study = doc.get("study")
+    if study is None:
+        return []
+    if not _is_table(study):
+        return [
+            Diagnostic(
+                "MANIFEST.TYPE",
+                "error",
+                subject="study",
+                hint="study must be a table",
+            )
+        ]
+    code = study.get("code")
+    if code is None:
+        return []
+    if not isinstance(code, (list, tuple)) or not all(
+        isinstance(root, str) and _is_relative_root(root) for root in code
+    ):
+        return [
+            Diagnostic(
+                "MANIFEST.TYPE",
+                "error",
+                subject="study.code",
+                hint="study.code must be an array of repository-relative roots",
+            )
+        ]
+    return []

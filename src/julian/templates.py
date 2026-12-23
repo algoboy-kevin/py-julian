@@ -193,6 +193,10 @@ mode = {_toml_str(hosts["mode"])}
 code = {_toml_str(hosts["code"])}
 data = {_toml_str(hosts["data"])}
 
+# Code roots the study owns (PRD 2): doctor treats them as managed, like notes/.
+# [study]
+# code = ["src/", "tests/", "fixtures/"]
+
 # Objects append below; `julian new <kind>` writes the next free id. The block
 # under this comment is the shape of each, commented out because an empty
 # manifest is a valid one: a Thesis may hold zero Claims while exploring.
