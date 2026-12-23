@@ -80,7 +80,7 @@ def _facts(**overrides) -> validate.Facts:
         "pin_checks": _pin_checks(),
         "dependency_checks": _dependency_checks(),
         "protocols": {
-            "C1": json.loads(
+            "C1@rev2": json.loads(
                 (FIXTURE / "notes" / "protocol-c1-rev2.json").read_text(encoding="utf-8")
             )
         },
@@ -245,7 +245,7 @@ def test_confirmatory_run_against_an_unfrozen_claim_is_an_error() -> None:
 
 
 def test_claim_body_edited_after_the_anchor_is_protocol_drift() -> None:
-    facts = _facts(protocols={"C1": {"splits": "different from the frozen protocol"}})
+    facts = _facts(protocols={"C1@rev2": {"splits": "different from the frozen protocol"}})
     diagnostics = _errors(validate.evaluate(facts))
     assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == ["C1"]
 
@@ -761,3 +761,195 @@ def test_a_pointer_pin_is_never_silently_a_match(tmp_path: Path) -> None:
     assert not any(
         d.code == "PIN.MISMATCH" and d.subject == "tape_1s" for d in diagnostics
     )
+
+
+def test_release_gate_reads_a_dataset_pins_derived_remote() -> None:
+    """S16: a dataset pin records no remote; the gate derives it from the dataset."""
+    manifest = _manifest()
+    manifest["dataset"] = [
+        {
+            "id": "raw",
+            "repo": "hf:owner/data-repo",
+            "role": "captured",
+            "revision": "3f9c1ab",
+            "visibility": "public",
+        }
+    ]
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["dataset"] = "raw"
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == []
+
+    pin["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_release_gate_refuses_a_self_pin_with_no_remote_even_when_flagged_verified() -> None:
+    """R3.2: no remote copy refuses the gate, whatever the verified flag says."""
+    manifest = _manifest()
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_release_gate_refuses_a_pin_on_the_self_dataset_with_no_recorded_remote() -> None:
+    """R11.1: the implicit self dataset derives no remote."""
+    manifest = _manifest()
+    pin = _entry(manifest, "data", "tape_1s", key="name")
+    pin["dataset"] = "self"
+    pin["remote"] = ""
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    assert _subjects(diagnostics, "RELEASE.UNVERIFIED_PIN") == ["REL1"]
+
+
+def test_two_revisions_of_one_claim_resolve_by_the_revision_a_run_names() -> None:
+    """A Claim's identity is (id, rev): rev1 and rev2 coexist and a run names its own."""
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+
+    assert _subjects(diagnostics, "CLAIM.UNFROZEN") == []
+    assert _subjects(diagnostics, "CLAIM.PROTOCOL_DRIFT") == []
+
+
+def test_a_confirmatory_run_naming_a_superseded_revision_is_still_refused() -> None:
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+    runs = _runs()
+    runs["R_CONF_1"]["claim"] = "C1@rev1"
+
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest, runs=runs)))
+
+    assert _subjects(diagnostics, "CLAIM.UNFROZEN") == ["C1"]
+
+
+def test_doctor_does_not_call_two_claim_revisions_a_duplicate() -> None:
+    manifest = _manifest()
+    frozen = _entry(manifest, "claim", "C1")
+    manifest["claim"].insert(0, {**copy.deepcopy(frozen), "rev": 1, "state": "superseded"})
+
+    diagnostics = validate.doctor(_facts(manifest=manifest))
+
+    assert "DOCTOR.DUPLICATE" not in _codes(diagnostics)
+
+
+def test_doctor_still_calls_one_claim_revision_declared_twice_a_duplicate() -> None:
+    manifest = _manifest()
+    manifest["claim"].append(copy.deepcopy(_entry(manifest, "claim", "C1")))
+
+    diagnostics = validate.doctor(_facts(manifest=manifest))
+
+    assert _subjects(diagnostics, "DOCTOR.DUPLICATE") == ["C1@rev2"]
+
+
+def test_unverified_remote_hint_names_the_revision_flag_and_the_dataset_fix() -> None:
+    """The hint names the fix that works, not only `pin verify --remote`."""
+    manifest = _manifest()
+    _entry(manifest, "data", "tape_1s", key="name")["verified"] = False
+    diagnostics = _errors(validate.evaluate(_facts(manifest=manifest)))
+    hint = next(
+        diagnostic.hint
+        for diagnostic in diagnostics
+        if diagnostic.code == "PIN.REMOTE_UNVERIFIABLE"
+    )
+    assert "julian pin verify tape_1s --remote" in hint
+    assert "--revision" in hint
+    assert "julian dataset add" in hint
+    assert "julian data adopt" in hint
+    assert "--dataset" in hint
+
+
+# --- doctor: gitignored data and declared study code are managed -----------
+
+
+def test_doctor_does_not_report_a_gitignored_file_as_unmanaged() -> None:
+    facts = _facts(
+        files=_files() + (".gitignore", "npz/BTC/2026-10-08.npz", "stray.csv"),
+        gitignore="__pycache__/\n*.py[cod]\nnpz/\n",
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["stray.csv"]
+
+
+def test_doctor_honours_gitignore_negation_and_root_anchoring() -> None:
+    facts = _facts(
+        files=_files() + ("keep.tmp", "drop.tmp", "build/out.bin", "pkg/build/out.bin"),
+        gitignore="*.tmp\n!keep.tmp\n/build/\n",
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["keep.tmp", "pkg/build/out.bin"]
+
+
+def test_doctor_keeps_the_boundary_violation_when_docs_is_gitignored() -> None:
+    facts = _facts(files=_files() + ("docs/notes.md",), gitignore="docs/\n")
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.BOUNDARY") == ["docs/"]
+    assert "docs/notes.md" not in _subjects(diagnostics, "DOCTOR.UNMANAGED")
+
+
+def test_doctor_treats_conventional_code_roots_as_managed() -> None:
+    facts = _facts(
+        files=_files()
+        + ("src/etl/load.py", "tests/test_etl.py", "fixtures/tape.json")
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == []
+
+
+def test_doctor_treats_declared_study_code_roots_as_managed() -> None:
+    manifest = _manifest()
+    manifest["study"] = {"code": ["sweep_depth/", "pyproject.toml"]}
+    facts = _facts(
+        manifest=manifest,
+        files=_files() + ("sweep_depth/sweep.py", "pyproject.toml", "other/loose.py"),
+    )
+
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == ["other/loose.py"]
+
+
+def test_doctor_reads_gitignore_and_study_code_roots_from_disk(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    (repo / ".gitignore").write_text("npz/\n", encoding="utf-8")
+    (repo / "npz").mkdir()
+    (repo / "npz" / "2026-10-08.npz").write_bytes(b"x")
+    (repo / "sweep_depth").mkdir()
+    (repo / "sweep_depth" / "sweep.py").write_text("x = 1\n", encoding="utf-8")
+    with (repo / "RESEARCH.toml").open("a", encoding="utf-8") as handle:
+        handle.write('\n[study]\ncode = ["sweep_depth/"]\n')
+
+    facts, problems = validate.load_facts(repo)
+    assert problems == [] and facts is not None
+    diagnostics = validate.doctor(facts)
+
+    assert _subjects(diagnostics, "DOCTOR.UNMANAGED") == []
+
+
+def test_unmanaged_hint_names_the_declared_code_roots() -> None:
+    diagnostics = validate.doctor(_facts(files=_files() + ("loose.py",)))
+
+    hint = next(
+        diagnostic.hint
+        for diagnostic in diagnostics
+        if diagnostic.code == "DOCTOR.UNMANAGED"
+    )
+    assert "[study] code" in hint

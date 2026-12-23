@@ -23,6 +23,14 @@ For each dataset, in order, first match wins:
 `JULIAN_DATA_HOME` defaults to `$XDG_DATA_HOME/julian`, else `~/.local/share/julian`. The
 resolved commit is recorded, not the label: a cache keyed by `main` goes stale silently.
 
+An adopted checkout is the dataset root: every pin's `path` is relative to it (S16), so
+`data adopt` points at the directory those paths start from — for a dataset repository scaffolded
+by `data init`, its root, since the scaffold keeps members under `data/<pin>/`. `data adopt`
+checks the dataset's recorded member paths against the directory it is given: one holding none of
+them is refused (`DS.ADOPT`, error, exit 2) and the mapping keeps its previous value, while one
+holding only some of them is recorded with a `DS.ADOPT` warning naming a missing member. A dataset
+whose pins record no path yet has nothing to check and adopts silently.
+
 ## Severity
 
 | state | code | `check` `doctor` `data status` | `run` `gate` `release publish` `retire` | `pin verify` |
@@ -66,3 +74,5 @@ created here touches the network or writes bytes.
 2. Both roots present: `DS.MULTIPLE_ROOTS` warns and names the winner.
 3. Grep the written manifest for the data-home path: absent.
 4. The re-hash count appears in `check --json`.
+5. `data adopt` on a directory holding none of the pins' paths exits 2 with `DS.ADOPT` and leaves
+   the previous mapping in place; one holding only some of them exits 0 with the warning.

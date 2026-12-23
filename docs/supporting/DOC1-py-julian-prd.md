@@ -361,6 +361,9 @@ mode = "github"                     # github|hf|both
 code = "github:owner/res-012-marbles-towhee"
 data = "hf:owner/res-012-marbles-towhee"
 
+[study]                             # optional; doctor treats these paths as managed code
+code = ["sweep_depth/", "pyproject.toml"]
+
 [[claim]]
 id        = "C1"
 rev       = 2
@@ -438,15 +441,19 @@ release is edited after publication.
 | verb | purpose | exit | network |
 |---|---|---|---|
 | `init <slug> --host github\|hf\|both` | create locally, record hosts, first commit | 0 / 2 | none |
-| `new claim\|probe\|pin\|run\|dependency\|finding\|verdict\|review\|release\|doc` | spawn one object, next free id | 0 / 2 | none |
+| `new claim\|probe\|pin\|run\|dependency\|finding\|verdict\|review\|release\|doc` | spawn one object, next free id (`new claim --rev <ID>@<rev> [--supersedes <ID>@<rev>]` mints the next claim revision; `new finding --run/--claim/--tier` and `new verdict --claim/--findings/--outcome/--tier` write their fields) | 0 / 2 | none |
 | `freeze <claim>@<rev>` | require falsifier, decision rule and protocol; commit; write the anchor; idempotent if identical | 0 / 2 | none |
 | `probe confirm\|refute <id>` | record an apparatus result; refutation cascades append-only | 0 / 2 | none |
 | `pin add\|verify\|gaps` | record a pin (single or collection), verify parents, verify local and remote | 0 / 2 | verify only |
-| `run record\|verify` | index a run from its manifest; attach a verification run | 0 / 2 | none |
+| `claim supersede <ID>@<rev> \| diff <a> <b>` | move a claim revision to superseded (anchor kept); show every field and the protocol leaf diff between two revisions | 0 / 2 | none |
+| `verdict accept <ID> --outcome accept\|refute\|inconclusive` | accept a proposed Verdict and record its typed outcome; judged by the same rules `check` prints | 0 / 2 | none |
+| `run record\|verify\|hash` | index a run from its manifest; attach a verification run; print code_rev/tree/slice_sha256/outputs_sha256 | 0 / 2 | none |
 | `check` | the eight fail-closed rules, manifest integrity and the README stage contract | 0 clean / 2 finding | none |
 | `doctor` | check plus unmanaged files, template drift, stale runs and handover, repo size, duplicate ids | 0 / 2 | none |
+| `readme [--stage STAGE] [--write]` | render the README section skeleton for a thesis stage to stdout, or replace README.md with it | 0 / 2 | none |
 | `release publish <id>` | gate on durability, digests, verdicts and README; write the immutable artifact locally | 0 / 2 | none |
 | `retire --reason` | gate on final Release and verified pins; mark read-only | 0 / 2 | none |
+| `handover touch` | record the state document's freshness: `updated` = now (UTC), `fresh_against` = the latest Release or `--against` | 0 / 2 | none |
 | `reopen <id>` | return a concluded or retired Thesis to active, appending history | 0 / 2 | none |
 | `catalog` | rebuild the derived index; report id collisions | 0 | none |
 | `attach` | metadata into the manifest | 0 / 2 | none |

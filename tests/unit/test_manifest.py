@@ -333,7 +333,6 @@ visibility = "public"
 
 # --- (e) the eleven typed views round-trip ---------------------------------
 
-
 VIEW_TABLES = [
     (
         Thesis,
@@ -436,6 +435,7 @@ VIEW_TABLES = [
             "id": "V1",
             "claim": "C1@rev2",
             "state": "accepted",
+            "outcome": "accept",
             "tier": "proxy",
             "establishes": "edge is positive",
             "does_not_establish": "net of adverse selection",
@@ -583,3 +583,25 @@ def test_schema_and_template_are_v3():
     assert SCHEMA == 3
     assert TEMPLATE_VERSION == "res-v3"
     assert "active" in THESIS_STATES
+
+
+def test_two_revisions_of_one_claim_are_not_duplicates():
+    """A Claim's identity is its id and revision: one table per revision (PRD §8)."""
+    revised = CLAIM.replace("rev = 2", "rev = 1")
+    assert codes(MINIMAL + "\n" + revised + "\n" + CLAIM) == []
+
+
+def test_the_same_claim_id_and_revision_is_a_duplicate():
+    assert codes(MINIMAL + "\n" + CLAIM + "\n" + CLAIM) == ["MANIFEST.DUPLICATE"]
+
+
+def test_study_code_roots_must_be_an_array_of_strings():
+    assert codes(MINIMAL + '\n[study]\ncode = "src/"\n') == ["MANIFEST.TYPE"]
+    assert codes(MINIMAL + "\n[study]\ncode = [1]\n") == ["MANIFEST.TYPE"]
+    assert codes(MINIMAL + '\n[study]\ncode = ["/abs/"]\n') == ["MANIFEST.TYPE"]
+    assert codes(MINIMAL + '\n[study]\ncode = ["../up"]\n') == ["MANIFEST.TYPE"]
+    assert codes(MINIMAL + '\n[study]\ncode = ["src/"]\n') == []
+
+
+def test_study_must_be_a_table():
+    assert codes(MINIMAL + '\nstudy = "src/"\n') == ["MANIFEST.TYPE"]

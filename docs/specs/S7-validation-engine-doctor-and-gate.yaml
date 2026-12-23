@@ -7,4 +7,4 @@ needs: ["S4", "S5", "S6"]
 paths: ["src/julian/validate.py"]
 blocked: false
 body: |
-  evaluate(facts) is pure and deterministic, errors first, and names an object rather than a path. doctor adds repository-level facts; gate answers a transition read-only. No rule may read the filesystem, git or the network.
+  evaluate(facts) is pure and deterministic, errors first, and names an object rather than a path. doctor adds repository-level facts (unmanaged files honour the root .gitignore, the conventional src/, tests/, fixtures/ roots and a declared [study] code list; docs/ and .david/ stay boundary violations); gate answers a transition read-only — `gate release` judges the prospective Release a publish would append (validate.prospective_release + validate.release_gate), so the gate and `release publish` refuse with the same blocker codes. No rule may read the filesystem, git or the network.

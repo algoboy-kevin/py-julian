@@ -30,7 +30,7 @@ HEAVY_MODULES = (
 PRD_VERBS = frozenset(
     """
     init new freeze probe pin run check doctor gate release retire reopen catalog
-    adopt attach alias version data
+    adopt attach alias version data dataset handover claim verdict readme
     """.split()
 )
 
@@ -119,4 +119,65 @@ def test_data_subcommands_are_closed() -> None:
     assert wired == PRD_DATA_VERBS, (
         f"the data group wires {sorted(wired)}; PRD §9 names"
         f" {sorted(PRD_DATA_VERBS)}"
+    )
+
+
+#: The `handover` group's verbs, exactly: `test_surface_is_closed` sees
+#: top-level names only, so the group needs its own closed set the way `data`
+#: does.
+PRD_HANDOVER_VERBS = frozenset("touch".split())
+
+
+def test_handover_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["handover"], "commands", None)
+    assert commands is not None, "`handover` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_HANDOVER_VERBS, (
+        f"the handover group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_HANDOVER_VERBS)}"
+    )
+
+
+#: PRD §9's `dataset` verbs, exactly. `test_surface_is_closed` only sees the
+#: top-level commands, so this group needs its own closed set as well.
+PRD_DATASET_VERBS = frozenset({"add"})
+
+
+def test_dataset_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["dataset"], "commands", None)
+    assert commands is not None, "`dataset` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_DATASET_VERBS, (
+        f"the dataset group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_DATASET_VERBS)}"
+    )
+
+
+#: The `claim` group's verbs, exactly: `test_surface_is_closed` sees top-level
+#: names only, so the group needs its own closed set the way `data` does.
+PRD_CLAIM_VERBS = frozenset({"diff", "supersede"})
+
+
+def test_claim_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["claim"], "commands", None)
+    assert commands is not None, "`claim` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_CLAIM_VERBS, (
+        f"the claim group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_CLAIM_VERBS)}"
+    )
+
+
+#: The `verdict` group's verbs, exactly: `test_surface_is_closed` sees top-level
+#: names only, so the group needs its own closed set the way `claim` does.
+PRD_VERDICT_VERBS = frozenset({"accept"})
+
+
+def test_verdict_subcommands_are_closed() -> None:
+    commands = getattr(main.commands["verdict"], "commands", None)
+    assert commands is not None, "`verdict` must be a group, not a plain command"
+    wired = set(commands)
+    assert wired == PRD_VERDICT_VERBS, (
+        f"the verdict group wires {sorted(wired)}; PRD §9 names"
+        f" {sorted(PRD_VERDICT_VERBS)}"
     )

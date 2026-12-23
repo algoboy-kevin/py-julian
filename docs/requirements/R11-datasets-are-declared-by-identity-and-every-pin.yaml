@@ -43,6 +43,17 @@ criteria:
     state: passed
     evidence: '"assert [diagnostic for diagnostic in validate.check(FIXTURE) if diagnostic.is_error] == []" -- tests/test_datasets.py:932'
     evidence_level: unit
+  - id: R11.5
+    text: >-
+      Given a study that declares no dataset for an id, when `julian dataset add <id> --repo <identity>
+      --role <role> [--revision <commit>] --visibility <visibility>` runs, then one [[dataset]] entry
+      is written through the manifest array and the atomic dump, the comments the verb did not write
+      are preserved, and the study checks clean; a duplicate id, the reserved self id, a malformed
+      id, an invalid role or an identity that is empty or absolute is refused with the S16 code and
+      the manifest keeps its bytes.
+    state: passed
+    evidence: '"assert _parsed(root)["dataset"] == [" -- tests/test_datasets.py:972'
+    evidence_level: integration
 body: |
   Every pin resolves against one dataset. The study repository is its own implicit dataset,
   named self, whose root is the repository root, so a manifest written before this feature

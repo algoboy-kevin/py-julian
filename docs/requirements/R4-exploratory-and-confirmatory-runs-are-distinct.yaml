@@ -19,4 +19,23 @@ criteria:
     state: passed
     evidence: '"assert _subjects(diagnostics, "PIN.MISMATCH") == ["tape_1s"]" -- tests/test_validate.py:204'
     evidence_level: unit
+  - id: R4.3
+    text: >-
+      Given a run manifest, when `julian run hash [--slice FILE] [--outputs PATH]` runs, then it
+      prints code_rev and tree from git, slice_sha256 through hashing.slice_digest and
+      outputs_sha256 (a file's bytes, or the collection digest of a directory) and writes nothing; a
+      bad slice is RUN.SLICE and a missing path PIN.MISSING (exit 2), and `julian run record` refuses
+      a manifest whose directory name is not its id with RUN.LAYOUT (exit 2, nothing indexed).
+    state: passed
+    evidence: '"assert _lines(result)["slice_sha256"] == recorded["slice_sha256"]" -- tests/test_run_hash.py:139'
+    evidence_level: integration
+  - id: R4.4
+    text: >-
+      Given a study at a thesis stage, when `julian readme [--stage STAGE] [--write]` runs, then the
+      README section skeleton for that stage (STAGE_SECTIONS, pivoted = active) goes to stdout and
+      nothing is written without --write, --write replaces README.md keeping an existing leading
+      front-matter block verbatim, and an unknown stage or a manifest thesis with no stage exits 2.
+    state: passed
+    evidence: '"assert result.stdout.strip() == "README.md written: stage active"" -- tests/test_readme_scaffold.py:229'
+    evidence_level: integration
 body: ''

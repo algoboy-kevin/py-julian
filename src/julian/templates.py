@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from julian import SCHEMA, TEMPLATE_VERSION, __version__
+from julian import SCHEMA, TEMPLATE_VERSION, __version__, readme
 from julian.model import LIFECYCLE
 
 #: PRD §2.1, exactly.
@@ -59,9 +59,8 @@ MANIFEST_KINDS: dict[str, str] = {
     "review": "review",
 }
 
-#: Kinds that live as their own file: a run manifest, a release placeholder,
-#: or prose.
-FILE_KINDS = ("run", "release", "doc")
+#: Kinds that live as their own file: a run manifest or prose.
+FILE_KINDS = ("run", "doc")
 
 _RES_ID = re.compile(r"^RES-(\d{3})$")
 
@@ -193,6 +192,10 @@ created  = {_toml_str(created)}
 mode = {_toml_str(hosts["mode"])}
 code = {_toml_str(hosts["code"])}
 data = {_toml_str(hosts["data"])}
+
+# Code roots the study owns (PRD 2): doctor treats them as managed, like notes/.
+# [study]
+# code = ["src/", "tests/", "fixtures/"]
 
 # Objects append below; `julian new <kind>` writes the next free id. The block
 # under this comment is the shape of each, commented out because an empty
@@ -436,6 +439,108 @@ Owner: TODO. Started {created}. Last reviewed {created}.
 - State document: `notes/HANDOVER.md`
 - Run records: `runs/`
 """
+
+
+#: The placeholder line each stage section carries until its author writes it.
+#: Headings come from :data:`julian.readme.STAGE_SECTIONS`; the sections whose
+#: sentence changes with the stage are chosen by :func:`_stage_placeholder`.
+_STAGE_PLACEHOLDERS: dict[str, str] = {
+    "Claims and protocol": (
+        "TODO: each frozen Claim revision, its falsifier and its decision rule (`C1@rev1`)."
+    ),
+    "Data": "TODO: the pins, their fingerprints and their completeness (PRD §6.6).",
+    "How to reproduce": "TODO: the claim revision, code revision, pins and slice a run binds.",
+    "Current evidence": (
+        "TODO: provisional findings, each labelled with its Finding id; no unlabelled conclusions."
+    ),
+    "Results": (
+        "TODO: one line per Claim verdict — claim, verdict, tier, and what it does not"
+        " establish (`C1` — `V1`, accepted, proxy)."
+    ),
+    "Reproduction": "TODO: the exact claim revision, code revision, pins and slice.",
+    "Limitations": "TODO: what the attested findings do not establish.",
+    "Citation": "TODO: the citable form — release id and date.",
+    "Final record": "TODO: the release artifact pointer (`REL1`).",
+    "Superseded-by": "TODO: the release that supersedes this thesis, or `none`.",
+    "Links": (
+        "- Manifest: `RESEARCH.toml` (schema {schema}, template {template})\n"
+        "- Thesis notes: `notes/thesis.md`\n"
+        "- State document: `notes/HANDOVER.md`\n"
+        "- Run records: `runs/`"
+    ),
+}
+
+
+def _stage_placeholder(stage: str, name: str, *, res_id: str, created: str) -> str:
+    """The placeholder line for section ``name`` of the ``stage`` skeleton."""
+    if name == "Abstract":
+        if stage in ("concluded", "retired"):
+            return (
+                "Replace this paragraph with the answer: the verdict, its tier and its limits."
+            )
+        return "TODO: the question this thesis asks, in one paragraph. No numbers, no results."
+    if name == "Method":
+        if stage in ("concluded", "retired"):
+            return "TODO: the approach, and why it answers the question."
+        if stage == "active":
+            return "TODO: the approach, and why it can answer the question."
+        return "TODO: the planned approach, and why it can answer the question."
+    if name == "Status":
+        if stage == "exploring":
+            return f"exploring — {res_id}, created {created}. No Claim is frozen yet."
+        return f"{stage} — {res_id}, created {created}."
+    if name == "Owner and dates":
+        return f"Owner: TODO. Started {created}. Last reviewed {created}."
+    if name == "Data" and stage in ("concluded", "retired"):
+        return "TODO: the pins, their provenance, gaps and fidelity."
+    return _STAGE_PLACEHOLDERS[name].format(schema=SCHEMA, template=TEMPLATE_VERSION)
+
+
+def _existing_front_matter(readme_text_value: str) -> str:
+    """The leading ``---`` block of ``readme_text_value`` as written, or ``""``."""
+    if not readme_text_value:
+        return ""
+    split = _split_front_matter(readme_text_value)
+    if split is None:
+        return ""
+    front = split[0]
+    return front if front.endswith("\n\n") else front + "\n"
+
+
+def stage_readme_text(
+    *,
+    stage: str,
+    slug: str,
+    title: str,
+    host: str,
+    res_id: str,
+    created: str,
+    existing: str = "",
+) -> str:
+    """The README section skeleton for one thesis stage (PRD §7).
+
+    ``stage`` is a thesis state or a stage name (``pivoted`` renders ``active``);
+    headings and their order come from :data:`julian.readme.STAGE_SECTIONS`, so
+    the skeleton is exactly the section set ``julian check`` demands for that
+    stage. ``existing`` is the current README: its leading front-matter block is
+    kept verbatim when it has one, so a re-render never drops the dataset-card
+    tags ``attach`` recorded.
+    """
+    resolved = readme.STAGE_BY_THESIS.get(stage, stage)
+    if resolved not in readme.STAGE_SECTIONS:
+        raise ScaffoldError(
+            f"no README stage for {stage!r}; expected one of "
+            + ", ".join(readme.STAGE_BY_THESIS)
+        )
+    title = title or slug
+    blocks = [f"# {title}", f"<!-- julian:readme-stage {resolved} -->"]
+    for name in readme.STAGE_SECTIONS[resolved]:
+        if name == "Title":
+            continue
+        body = _stage_placeholder(resolved, name, res_id=res_id, created=created)
+        blocks.append(f"## {name}\n\n{body}")
+    front = _existing_front_matter(existing) or card_front_matter(slug, title, host)
+    return front + "\n\n".join(blocks) + "\n"
 
 
 def handover_text(*, slug: str, title: str, res_id: str, created: str) -> str:
@@ -859,6 +964,13 @@ def manifest_entry(
     created: str = "",
     name: str = "",
     dependency_kind: str = "release",
+    revision: int = 1,
+    supersedes: str = "",
+    run: str = "",
+    claim: str = "",
+    tier: str = "",
+    findings: Iterable[str] = (),
+    outcome: str = "",
 ) -> str:
     """Render the TOML fragment ``new <kind>`` appends to ``RESEARCH.toml``."""
     title = title or "TODO"
@@ -866,7 +978,7 @@ def manifest_entry(
         return f"""
 [[claim]]
 id = {_toml_str(ident)}
-rev = 1
+rev = {revision}
 state = "draft"
 statement = {_toml_str(title)}
 falsifier = "TODO: the observation that would refute the statement."
@@ -874,7 +986,7 @@ decision = "TODO: the rule that decides accept / refute / inconclusive."
 protocol = ""
 anchor = ""
 sha256 = ""
-supersedes = ""
+supersedes = {_toml_str(supersedes)}
 """
     if kind == "probe":
         return f"""
@@ -916,10 +1028,10 @@ sha256 = ""
         return f"""
 [[finding]]
 id = {_toml_str(ident)}
-run = "TODO: run id"
-claim = "TODO: C1@rev1"
+run = {_toml_str(run or "TODO: run id")}
+claim = {_toml_str(claim or "TODO: C1@rev1")}
 state = "provisional"
-tier = "proxy"
+tier = {_toml_str(tier or "proxy")}
 statement = {_toml_str(title)}
 ablations = []
 sample = {{}}
@@ -927,15 +1039,17 @@ exclusions = []
 outputs = []
 """
     if kind == "verdict":
+        cited = ", ".join(_toml_str(item) for item in findings)
         return f"""
 [[verdict]]
 id = {_toml_str(ident)}
-claim = "TODO: C1@rev1"
+claim = {_toml_str(claim or "TODO: C1@rev1")}
 state = "proposed"
-tier = "proxy"
+outcome = {_toml_str(outcome)}
+tier = {_toml_str(tier or "proxy")}
 establishes = {_toml_str(title)}
 does_not_establish = "TODO: what the evidence cannot support."
-findings = []
+findings = [{cited}]
 """
     if kind == "review":
         return f"""
@@ -977,19 +1091,6 @@ supersedes = ""
 why = ""
 """
         return path, text
-    if kind == "release":
-        path = f"releases/{ident}.json"
-        payload = {
-            "id": ident,
-            "at": created,
-            "claims": [],
-            "artifact": "",
-            "manifests": {},
-            "readme_sha256": "",
-            "state": "draft",
-            "_note": "placeholder; `julian release publish` writes the immutable artifact",
-        }
-        return path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     if kind == "doc":
         path = f"notes/{ident}-untitled.md"
         text = f"""# {ident} — {title or "untitled"}
@@ -1249,6 +1350,7 @@ def dataset_card_text(
         )
 
     where = f"at revision `{revision}`" if revision else "whose revision the study does not record"
+    example = f"data/{pins[0]['name']}/<member>" if pins else "data/<pin>/<member>"
     rows = "".join(
         f"| {pin['name']} | {len(pin['members'])} | {pin['size']} | {pin['sha256'] or 'unrecorded'} |\n"
         for pin in pins
@@ -1273,6 +1375,10 @@ julian writes one directory under `data/` per pin, each with a `MANIFEST.json` t
 pre-filled from the study's record. `.gitattributes` in this repository already declares the LFS
 filter for every member suffix the pins record, and `COLUMNS.md` is the column dictionary to fill
 in.
+
+The study's pin paths are relative to this repository's root, so a pin on this dataset spells the
+whole path from here — `data/<pin>/<member>`, e.g. `{example}` — and `julian data adopt {dataset_id}
+<path>` points at this directory, never at a subdirectory of it.
 
 The card deliberately carries no `size_categories`: julian does not know the dataset's size class,
 and the Hub accepts only its own values. Add one yourself once it is known — `n<1K`, `1K<n<10K`,

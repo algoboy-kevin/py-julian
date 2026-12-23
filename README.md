@@ -3,11 +3,13 @@
 One thesis, one repository. `julian` creates a research repository's structure, verifies that
 what it claims is still true, and keeps a catalogue across every research repo you own.
 
-**Status: `0.2.0` — dataset separation.** A study declares the repositories it reads from, verifies a
-recorded remote at its commit, fetches bytes into a data root on consent, and scaffolds the dataset
-repository itself. Known issues at cut: no verb writes a `[[dataset]]` declaration yet (#48), `data
-adopt` accepts any directory (#49), and R16.5 (refuted-probe transitivity over derived datasets) is
-deferred — see [`CHANGELOG.md`](CHANGELOG.md). The complete product design is
+**Status: `0.3.0` — authoring and lifecycle.** Every gap issue #55–#69 is closed: `dataset add` declares a
+dataset; `pin add --replace` / `--gaps` / `pin gaps --record` / `pin verify --remote --revision` /
+`--retries` cover the pin lifecycle; `new claim --rev` / `claim supersede` / `claim diff` author claim
+revisions; `new finding` / `new verdict` / `verdict accept` author and adjudicate verdicts; `handover
+touch`, `run hash`, `readme` and a `doctor` that honours `.gitignore` and `[study] code` fill the
+remaining verb gaps; and `gate release` judges the prospective Release. R16.5 (refuted-probe
+transitivity over derived datasets) stays deferred — see [`CHANGELOG.md`](CHANGELOG.md). The complete product design is
 [`docs/supporting/DOC1-py-julian-prd.md`](docs/supporting/DOC1-py-julian-prd.md) (PRD v2), written
 after the product consultation in
 [`notes/consultation-antigravity-neon.md`](notes/consultation-antigravity-neon.md).
@@ -35,7 +37,7 @@ Every verb below is implemented; an unimplemented one would exit `2` naming its 
 |---|---|---|
 | repository | `init`, `adopt`, `attach`, `catalog`, `alias` | create a study (github / hf / both), bring an existing checkout into the model, register it in the catalogue, record a rename |
 | research | `new`, `freeze`, `probe`, `run`, `release`, `retire`, `reopen` | spawn objects, freeze a Claim (falsifier + decision rule), record apparatus results, index runs, publish, retire, reopen |
-| pins | `pin add`, `pin verify [--remote]`, `pin gaps` | record members and digests; verify local bytes, or a recorded remote **at its revision** (a match writes `replicated` + `verified`) |
+| pins | `pin add [--incomplete] [--gaps <file>]`, `pin verify [--remote] [--revision] [--retries N]`, `pin gaps [--record <file>]` | record members, digests and declared gaps (a partial capture says so); verify local bytes, or a recorded remote **at its revision** (a match writes `replicated` + `verified`); `--revision` reads an `hf:` remote at a named revision without recording it; `--retries` retries a transient remote read (timeout, transport, HTTP 5xx) with short backoff, default 2 |
 | datasets | `data status`, `data adopt`, `data fetch`, `data init` | where each dataset resolves on this machine; adopt a checkout; **the one verb that moves bytes** (preflight, consent, staging, digest-verified landing); render the dataset repository scaffold, `--refresh` to follow a re-pointed revision |
 | verification | `check`, `doctor`, `gate` | fail closed on the manifest, pins and runs; report what `check` cannot; print a transition verdict without performing it |
 | by design | `sync` | refuses — there is no transport verb. Only `data fetch` moves bytes, and only into the data root |

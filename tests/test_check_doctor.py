@@ -16,9 +16,14 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from julian import pins
 from julian.cli import main
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "conformance_repo"
+
+
+def _codes(diagnostics) -> list[str]:
+    return [diagnostic.code for diagnostic in diagnostics]
 
 
 @pytest.fixture()
@@ -103,6 +108,83 @@ def test_check_json_counts_match_the_printed_diagnostics(repo: Path) -> None:
         assert any(
             entry["code"] in line and entry["subject"] in line for line in printed
         ), entry
+
+
+# --- check: a member manifest that contradicts the pin record --------------
+
+
+def _day_capture(repo: Path, day_manifest: dict) -> Path:
+    """Add a collection pin whose members include one source day manifest."""
+    day = repo / "data" / "day_capture"
+    day.mkdir()
+    (day / "day-2026-10-08.csv").write_bytes(b"ts,px\n1,100\n")
+    (day / "day-2026-10-08.json").write_text(json.dumps(day_manifest), encoding="utf-8")
+    assert pins.add(repo, "day_capture", ["data/day_capture"]) == []
+    return repo.parent / "gaps.json"
+
+
+def test_check_warns_when_a_member_manifest_declares_gaps_while_the_pin_is_complete(
+    repo: Path,
+) -> None:
+    gaps_file = _day_capture(
+        repo,
+        {
+            "channel": "l2Book",
+            "complete": False,
+            "gaps": [
+                {"channel": "l2Book", "start_ns": 1791457765142324520, "end_ns": 1791457765613306305}
+            ],
+        },
+    )
+
+    result = _run("check")
+
+    assert result.exit_code == 0, result.output
+    assert "PIN.SOURCE_INCOMPLETE day_capture:" in result.output
+    assert "day-2026-10-08.json" in result.output
+    assert "1 gap" in result.output
+
+    gaps_file.write_text(
+        json.dumps(
+            [
+                {
+                    "channel": "l2Book",
+                    "kind": "feed_disconnect",
+                    "start_ns": 1791457765142324520,
+                    "end_ns": 1791457765613306305,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert _codes(pins.record_gaps(repo, "day_capture", gaps_file)) == ["PIN.GAPS_RECORDED"]
+
+    after = _run("check")
+    assert after.exit_code == 0, after.output
+    assert "PIN.SOURCE_INCOMPLETE" not in after.output
+
+
+def test_check_ignores_a_member_json_that_declares_no_gaps_and_is_complete(
+    repo: Path,
+) -> None:
+    _day_capture(repo, {"channel": "l2Book", "complete": True, "gaps": []})
+
+    result = _run("check")
+
+    assert result.exit_code == 0, result.output
+    assert "PIN.SOURCE_INCOMPLETE" not in result.output
+
+
+def test_check_warns_when_a_member_manifest_says_incomplete_without_listing_gaps(
+    repo: Path,
+) -> None:
+    _day_capture(repo, {"channel": "l2Book", "complete": False, "gaps": []})
+
+    result = _run("check")
+
+    assert result.exit_code == 0, result.output
+    assert "PIN.SOURCE_INCOMPLETE day_capture:" in result.output
+    assert "complete = false" in result.output
 
 
 # --- doctor ----------------------------------------------------------------
@@ -379,6 +461,7 @@ def test_the_closed_surface_never_prints_a_stub_message(repo: Path) -> None:
         ("pin", "add", "--help"),
         ("run", "--help"),
         ("run", "record", "--help"),
+        ("run", "hash", "--help"),
         ("check", "--help"),
         ("doctor", "--help"),
         ("gate", "freeze", "--help"),
@@ -395,3 +478,45 @@ def test_the_closed_surface_never_prints_a_stub_message(repo: Path) -> None:
         result = _run(*argv)
         assert result.exit_code in (0, 2), (argv, result.output)
         assert "is not implemented yet" not in result.output, argv
+
+
+# --- run record: the run directory is named by the run id -----------------
+
+
+def test_run_record_refuses_a_run_directory_not_named_by_its_id(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "runs" / "exploratory"
+    stray.mkdir()
+    manifest.rename(stray / "manifest.toml")
+
+    result = _run("run", "record", "runs/exploratory")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert "runs/R_NEW/manifest.toml" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")
+
+
+def test_run_record_default_refuses_a_misplaced_run_directory(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "runs" / "exploratory"
+    stray.mkdir()
+    manifest.rename(stray / "manifest.toml")
+
+    result = _run("run", "record")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")
+
+
+def test_run_record_refuses_a_manifest_outside_runs(repo: Path) -> None:
+    manifest = _add_run(repo, "R_NEW")
+    stray = repo / "notes" / "manifest.toml"
+    manifest.rename(stray)
+
+    result = _run("run", "record", "notes")
+
+    assert result.exit_code == 2
+    assert "RUN.LAYOUT R_NEW:" in result.output
+    assert 'id = "R_NEW"' not in (repo / "RESEARCH.toml").read_text(encoding="utf-8")

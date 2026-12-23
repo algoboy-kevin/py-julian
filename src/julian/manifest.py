@@ -50,6 +50,7 @@ __all__ = [
     "set_value",
     "remove_key",
     "digest_ready",
+    "entry_identity",
     "validate_shape",
 ]
 
@@ -117,6 +118,29 @@ ENTRY_ID_KEY = {
     "release": "id",
     "dataset": "id",
 }
+
+
+def _identity_keys(kind: str) -> tuple[str, ...]:
+    """The keys that identify one entry: a Claim is (id, rev), one table per revision."""
+    id_key = ENTRY_ID_KEY[kind]
+    return (id_key, "rev") if kind == "claim" else (id_key,)
+
+
+def entry_identity(kind: str, entry: Any) -> tuple[str, ...] | None:
+    """The identity of one manifest entry as strings; ``None`` when its id key is empty."""
+    if not _is_table(entry):
+        return None
+    keys = _identity_keys(kind)
+    identifier = entry.get(keys[0])
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    return (identifier,) + tuple(
+        "" if entry.get(key) is None else str(entry.get(key)) for key in keys[1:]
+    )
+
+
+def _identity_label(identity: tuple[str, ...]) -> str:
+    return "@rev".join(identity)
 
 
 # --- loading and writing ---------------------------------------------------
@@ -418,36 +442,37 @@ def _entry_shape_diagnostics(doc: Any) -> list[Diagnostic]:
 
 
 def _duplicate_diagnostics(doc: Any) -> list[Diagnostic]:
-    """Duplicate ids (``data`` uses its ``name``) within each array.
+    """Duplicate identities within each array: a Claim's is its id and revision.
 
     A declared dataset's duplicate is ``DS.DUP_ID`` (S16): it is the same
     duplicate check over the same registry, reported under the dataset
     contract's code rather than a parallel implementation.
     """
     diagnostics: list[Diagnostic] = []
-    for kind, id_key in ENTRY_ID_KEY.items():
+    for kind in ENTRY_ID_KEY:
         code = "DS.DUP_ID" if kind == "dataset" else "MANIFEST.DUPLICATE"
-        seen: dict[str, int] = {}
+        seen: dict[tuple[str, ...], int] = {}
         entries = doc.get(kind, [])
         if not isinstance(entries, (list, tuple)):
             continue
         for index, entry in enumerate(entries):
-            if not _is_table(entry):
+            identity = entry_identity(kind, entry)
+            if identity is None:
                 continue
-            value = entry.get(id_key)
-            if not isinstance(value, str) or not value:
-                continue
-            if value in seen:
+            if identity in seen:
                 diagnostics.append(
                     Diagnostic(
                         code,
                         "error",
                         subject=f"{kind}[{index}]",
-                        hint=f"{kind} id {value!r} repeats entry {seen[value]}",
+                        hint=(
+                            f"{kind} {_identity_label(identity)!r} repeats entry"
+                            f" {seen[identity]}"
+                        ),
                     )
                 )
             else:
-                seen[value] = index
+                seen[identity] = index
     return diagnostics
 
 
@@ -458,7 +483,8 @@ def validate_shape(doc: Any) -> list[Diagnostic]:
     ``thesis`` is one of :data:`THESIS_STATES`; every claim/probe/data/requires/
     run/release/dataset entry is a table carrying its required keys; every
     present, non-empty ``sha256``/``*_sha256`` value is 64 lowercase hex; ids are
-    unique within claim, probe, data, run, release and dataset.
+    unique within probe, data, run, release and dataset, and a Claim is unique
+    by its id and revision.
     """
     if not _is_table(doc):
         return [
@@ -506,6 +532,45 @@ def validate_shape(doc: Any) -> list[Diagnostic]:
             )
         )
 
+    diagnostics.extend(_study_shape_diagnostics(doc))
     diagnostics.extend(_entry_shape_diagnostics(doc))
     diagnostics.extend(_duplicate_diagnostics(doc))
     return diagnostics
+
+
+def _is_relative_root(value: str) -> bool:
+    root = value.replace("\\", "/").strip()
+    if not root or root.startswith("/"):
+        return False
+    return ".." not in root.strip("/").split("/")
+
+
+def _study_shape_diagnostics(doc: Any) -> list[Diagnostic]:
+    """``[study]`` is optional; when present it is a table whose ``code`` is an array of roots."""
+    study = doc.get("study")
+    if study is None:
+        return []
+    if not _is_table(study):
+        return [
+            Diagnostic(
+                "MANIFEST.TYPE",
+                "error",
+                subject="study",
+                hint="study must be a table",
+            )
+        ]
+    code = study.get("code")
+    if code is None:
+        return []
+    if not isinstance(code, (list, tuple)) or not all(
+        isinstance(root, str) and _is_relative_root(root) for root in code
+    ):
+        return [
+            Diagnostic(
+                "MANIFEST.TYPE",
+                "error",
+                subject="study.code",
+                hint="study.code must be an array of repository-relative roots",
+            )
+        ]
+    return []

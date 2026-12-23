@@ -1306,3 +1306,555 @@ def test_live_remote_verification_against_a_real_dataset(
     entry = _entries(root)["live_pin"]
     assert entry["replicated"] is True
     assert entry["verified"] is True
+
+
+# --- replace: re-record an existing pin against the current bytes ----------
+
+
+def _drop_release(root: pathlib.Path, release_id: str = "REL1") -> None:
+    """Remove one ``[[release]]`` entry, so the pins it froze are no longer locked."""
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [], problems
+    assert document is not None
+    releases = document["release"]
+    for index, entry in enumerate(list(releases)):
+        if entry["id"] == release_id:
+            del releases[index]
+    manifest.dump(document, root / "RESEARCH.toml")
+
+
+def _data_entries(root: pathlib.Path) -> list[dict]:
+    """The ``[[data]]`` entries as plain dicts, in manifest order."""
+    parsed = tomllib.loads((root / "RESEARCH.toml").read_text(encoding="utf-8"))
+    return list(parsed["data"])
+
+
+def test_replace_rehashes_a_collection_in_place(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    members = list(TAPE_RAW_MEMBERS)
+    assert pins.add(root, "raw_copy", members) == []
+    order = [entry["name"] for entry in _data_entries(root)]
+    before_digest = _entries(root)["raw_copy"]["sha256"]
+
+    third = "data/tape_raw/part-002.csv"
+    (root / third).write_bytes(b"ts,px\n1,100\n")
+    fuller = sorted([*members, third])
+
+    diagnostics = pins.add(root, "raw_copy", fuller, replace=True)
+    assert _codes(diagnostics) == ["PIN.REPLACED"]
+    assert not any(diagnostic.is_error for diagnostic in diagnostics)
+
+    entry = _entries(root)["raw_copy"]
+    digest, problems = hashing.collection_digest(root, fuller)
+    assert problems == []
+    assert entry["sha256"] == digest != before_digest
+    assert entry["bytes"] == sum((root / member).stat().st_size for member in fuller)
+    assert entry["paths"] == fuller
+    assert entry["verified"] is False
+    assert entry["replicated"] is False
+    assert [item["name"] for item in _data_entries(root)] == order
+    assert FIXTURE_COMMENT in (root / "RESEARCH.toml").read_text(encoding="utf-8")
+    assert _shape_problems(root) == []
+    assert pins.verify(root, "raw_copy") == []
+
+
+def test_replace_refuses_a_name_that_is_not_recorded(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "ghost", ["data/tape_raw/part-000.csv"], replace=True)
+    assert _codes(problems) == ["PIN.UNKNOWN"]
+    assert problems[0].is_error
+    assert _manifest_bytes(root) == before
+
+
+def test_add_without_replace_names_the_replace_flag_in_its_hint(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "tape_raw", ["data/tape_raw/part-000.csv"])
+    assert _codes(problems) == ["PIN.EXISTS"]
+    assert "--replace" in problems[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_replace_refuses_a_pin_a_published_release_snapshotted(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    before = _manifest_bytes(root)
+    problems = pins.add(root, "tape_raw", ["data/tape_raw/part-000.csv"], replace=True)
+    assert _codes(problems) == ["PIN.RELEASED"]
+    assert problems[0].is_error
+    assert "REL1" in problems[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_replace_warns_about_citing_runs_and_resets_the_verified_flags(
+    tmp_path: pathlib.Path,
+) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    assert _entries(root)["tape_raw"]["verified"] is True
+
+    unchanged = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(unchanged) == ["PIN.REPLACED"], "an unchanged fingerprint leaves runs alone"
+
+    third = "data/tape_raw/part-002.csv"
+    (root / third).write_bytes(b"ts,px\n1,100\n")
+    changed = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(changed) == [
+        "PIN.REPLACED",
+        "PIN.RUN_CITED",
+        "PIN.RUN_CITED",
+        "PIN.RUN_CITED",
+    ]
+    assert {diagnostic.subject for diagnostic in changed if diagnostic.code == "PIN.RUN_CITED"} == {
+        "R_CONF_1",
+        "R_EXP_1",
+        "R_VER_1",
+    }
+    entry = _entries(root)["tape_raw"]
+    assert entry["verified"] is False
+    assert entry["replicated"] is False
+    assert pins.verify(root, "tape_raw") == []
+    assert _shape_problems(root) == []
+
+
+def test_replace_keeps_an_invalidated_marker(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    _mark_invalidated(root, "tape_raw")
+    diagnostics = pins.add(root, "tape_raw", ["data/tape_raw"], replace=True)
+    assert _codes(diagnostics) == ["PIN.REPLACED"]
+    assert _entries(root)["tape_raw"]["invalidated"] is True
+
+
+def test_replace_refuses_a_lineage_cycle_without_writing(tmp_path: pathlib.Path) -> None:
+    root = _copy(tmp_path)
+    _drop_release(root)
+    before = _manifest_bytes(root)
+    problems = pins.add(
+        root, "tape_raw", ["data/tape_raw"], parents=["tape_1s"], replace=True
+    )
+    assert _codes(problems) == ["PIN.CYCLE"]
+    assert _manifest_bytes(root) == before
+
+
+def test_cli_pin_add_replace_re_records_and_reports(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _copy(tmp_path)
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+    argv = ["pin", "add", "legacy_feed", "--path", "data/legacy_feed/feed-2026-09.csv"]
+
+    refused = runner.invoke(main, argv)
+    assert refused.exit_code == 2
+    assert "PIN.EXISTS" in _stderr(refused)
+    assert "--replace" in _stderr(refused)
+
+    replaced = runner.invoke(main, [*argv, "--replace"])
+    assert replaced.exit_code == 0, _stderr(replaced)
+    assert "PIN.REPLACED" in replaced.output
+    assert "replaced" in replaced.output
+    entry = _entries(root)["legacy_feed"]
+    assert entry["verified"] is False
+    assert entry["complete"] is True
+    assert entry["gaps"] == []
+    assert FIXTURE_COMMENT in (root / "RESEARCH.toml").read_text(encoding="utf-8")
+    assert _shape_problems(root) == []
+
+    unknown = runner.invoke(
+        main, ["pin", "add", "ghost", "--path", "data/legacy_feed/feed-2026-09.csv", "--replace"]
+    )
+    assert unknown.exit_code == 2
+    assert "PIN.UNKNOWN" in _stderr(unknown)
+
+
+
+def test_remote_without_a_revision_hint_names_the_revision_flag(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A recorded hf: remote with no revision to read says how to name one."""
+    root = _copy(tmp_path)
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "")
+    before = _manifest_bytes(root)
+
+    diagnostics = pins.verify(root, "tape_raw", lister=lambda remote, rev: [], remote=True)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert "--revision" in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_explicit_revision_reads_a_recorded_remote_there_not_at_study_head(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, no_network
+) -> None:
+    """A recorded remote outside the study reads at the revision given, not HEAD."""
+    root = _copy(tmp_path)
+    document, problems = manifest.load(root / "RESEARCH.toml")
+    assert problems == [] and document is not None
+    for entry in document["data"]:
+        if entry["name"] == "tape_raw":
+            entry["replicated"] = False
+            entry["verified"] = False
+    manifest.dump(document, root / "RESEARCH.toml")
+    monkeypatch.setattr("julian.gitops.head_rev", lambda base: "abcdef1")
+    calls: list[tuple[str, str]] = []
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return _member_listing(root, list(TAPE_RAW_MEMBERS))
+
+    assert pins.verify(root, "tape_raw", lister=lister, revision="3f9c1ab") == []
+    assert calls == [("hf:owner/res-001-tape-queue/data/tape_raw/", "3f9c1ab")]
+    assert _entries(root)["tape_raw"]["verified"] is True
+
+
+def test_explicit_revision_overrides_the_dataset_revision(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """A pin on a declared dataset reads at --revision when the caller names one."""
+    root, _, members = _dataset_repo(tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def lister(remote: str, revision: str):
+        calls.append((remote, revision))
+        return _member_listing(root, members)
+
+    assert pins.verify(root, "raw_pin", lister=lister, revision="9abcdef") == []
+    assert calls == [("hf:owner/data-repo/data/raw", "9abcdef")]
+
+
+def test_cli_pin_verify_remote_reads_at_the_revision_flag(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pin verify --remote --revision <sha>` reads the remote at that revision."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    seen: list[str] = []
+
+    def lister(remote: str, revision: str):
+        seen.append(revision)
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", lister)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--revision",
+            "9abcdef",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert seen == ["9abcdef"]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_refuses_revision_without_remote(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--revision", "9abcdef", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 2
+    assert "--remote" in _stderr(result)
+
+
+# --- verify --remote: retry on transient failures ---------------------------
+
+
+def test_a_transient_remote_failure_is_retried_until_the_read_matches(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    """A timed-out read is retried with backoff; the later match writes the flags."""
+    root, _, members = _dataset_repo(tmp_path, collection=False)
+    payload = (root / members[0]).read_bytes()
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(url: str) -> bytes:
+        calls.append(url)
+        if len(calls) < 3:
+            raise TimeoutError("The read operation timed out")
+        return payload
+
+    assert pins.verify(root, "raw_pin", fetcher=flaky, sleep=waits.append) == []
+    assert len(calls) == 3
+    assert waits == [pins.REMOTE_BACKOFF, pins.REMOTE_BACKOFF * 2]
+    entry = _entries(root)["raw_pin"]
+    assert entry["replicated"] is True
+    assert entry["verified"] is True
+
+
+def test_a_transient_failure_that_persists_reports_unverifiable_after_the_attempts(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    before = _manifest_bytes(root)
+    calls: list[str] = []
+
+    def unreachable(url: str) -> bytes:
+        calls.append(url)
+        raise OSError(65, "No route to host")
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=unreachable, sleep=lambda _: None)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert len(calls) == pins.REMOTE_RETRIES + 1
+    assert f"after {pins.REMOTE_RETRIES + 1} attempts" in diagnostics[0].hint
+    assert "No route to host" in diagnostics[0].hint
+    assert _manifest_bytes(root) == before
+
+
+def test_zero_retries_reads_once_and_reports_the_failure(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def unreachable(url: str) -> bytes:
+        calls.append(url)
+        raise TimeoutError("The read operation timed out")
+
+    diagnostics = pins.verify(
+        root, "raw_pin", fetcher=unreachable, retries=0, sleep=waits.append
+    )
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_UNVERIFIABLE"]
+    assert len(calls) == 1
+    assert waits == []
+    assert "attempts" not in diagnostics[0].hint
+
+
+def test_a_transient_listing_failure_is_retried_and_the_collection_matches(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) == 1:
+            raise OSError(65, "No route to host")
+        return listing
+
+    assert pins.verify(root, "raw_pin", lister=flaky, sleep=waits.append) == []
+    assert len(calls) == 2
+    assert waits == [pins.REMOTE_BACKOFF]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_a_definitive_seam_failure_is_read_once_and_never_sleeps(
+    tmp_path: pathlib.Path, no_network
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path, collection=False)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def refused(url: str) -> bytes:
+        calls.append(url)
+        raise pins.RemoteReadError("PIN.REMOTE_AUTH", "the token was refused (HTTP 401)")
+
+    diagnostics = pins.verify(root, "raw_pin", fetcher=refused, sleep=waits.append)
+
+    assert _codes(diagnostics) == ["PIN.REMOTE_AUTH"]
+    assert len(calls) == 1
+    assert waits == []
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 410])
+def test_a_definitive_http_status_is_not_marked_retryable(code: int) -> None:
+    url = "https://huggingface.co/datasets/o/r/resolve/main/a.csv"
+    failure = pins._http_failure(code, url, token="hf_secret")
+    assert failure.transient is False
+
+
+@pytest.mark.parametrize("code", [408, 429, 500, 502, 503, 504])
+def test_a_transient_http_status_is_marked_retryable(code: int) -> None:
+    url = "https://huggingface.co/datasets/o/r/resolve/main/a.csv"
+    failure = pins._http_failure(code, url, token="hf_secret")
+    assert failure.code == "PIN.REMOTE_UNVERIFIABLE"
+    assert failure.transient is True
+
+
+def test_the_http_entry_point_marks_a_transport_failure_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+    import urllib.request
+
+    def boom(self, request, data=None, timeout=None):
+        raise urllib.error.URLError(TimeoutError("The read operation timed out"))
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", boom)
+    with pytest.raises(pins.RemoteReadError) as raised:
+        pins._http_open(
+            "https://huggingface.co/datasets/o/r/resolve/main/a.csv", "", 1.0
+        )
+    assert raised.value.code == "PIN.REMOTE_UNVERIFIABLE"
+    assert raised.value.transient is True
+
+
+def test_cli_pin_verify_remote_retries_a_transient_failure(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI default retries a transient read and records the match."""
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) < 3:
+            raise TimeoutError("The read operation timed out")
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", flaky)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--remote", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert len(calls) == 3
+    assert waits == [pins.REMOTE_BACKOFF, pins.REMOTE_BACKOFF * 2]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_retries_n_bounds_the_attempts(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, members = _dataset_repo(tmp_path)
+    listing = _member_listing(root, members)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def flaky(remote: str, revision: str):
+        calls.append(revision)
+        if len(calls) == 1:
+            raise TimeoutError("The read operation timed out")
+        return listing
+
+    monkeypatch.setattr(pins, "_urllib_lister", flaky)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries",
+            "1",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 0, _stderr(result)
+    assert len(calls) == 2
+    assert waits == [pins.REMOTE_BACKOFF]
+    assert _entries(root)["raw_pin"]["verified"] is True
+
+
+def test_cli_pin_verify_retries_zero_fails_on_the_first_transient_error(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    calls: list[str] = []
+    waits: list[float] = []
+
+    def unreachable(remote: str, revision: str):
+        calls.append(revision)
+        raise OSError(65, "No route to host")
+
+    monkeypatch.setattr(pins, "_urllib_lister", unreachable)
+    monkeypatch.setattr(pins, "_sleep_seconds", waits.append)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries",
+            "0",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "PIN.REMOTE_UNVERIFIABLE" in _stderr(result)
+    assert len(calls) == 1
+    assert waits == []
+    assert _entries(root)["raw_pin"]["verified"] is False
+
+
+def test_cli_pin_verify_refuses_retries_without_remote(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main, ["pin", "verify", "raw_pin", "--retries", "2", "--data-root", str(root)]
+    )
+
+    assert result.exit_code == 2
+    assert "--retries needs --remote" in _stderr(result)
+
+
+def test_cli_pin_verify_refuses_a_negative_retry_count(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, _ = _dataset_repo(tmp_path)
+    monkeypatch.setenv("JULIAN_DATA_HOME", str(tmp_path / "datahome"))
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "pin",
+            "verify",
+            "raw_pin",
+            "--remote",
+            "--retries=-1",
+            "--data-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--retries" in _stderr(result)

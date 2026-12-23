@@ -19,6 +19,8 @@ VERBS = (
     "init",
     "new",
     "freeze",
+    "claim",
+    "verdict",
     "probe",
     "pin",
     "run",
@@ -33,32 +35,26 @@ VERBS = (
     "attach",
     "alias",
     "version",
-    # PRD §9's dataset group: status, fetch, adopt and init are implemented
-    # (S16-S20) and tested in their own files.
+    # PRD §9's dataset and data groups: dataset add (S16) and data status,
+    # fetch, adopt and init (S16-S20) are implemented and tested in their own files.
     "data",
+    "dataset",
+    "handover",
+    "readme",
 )
 
-#: Each stub as PRD §9 invokes it, and the top-level verb that owns its card.
-#: ``init`` and ``new`` are implemented (W2-A) and are tested in
-#: ``tests/test_init_new.py``; ``pin`` is implemented (W3-A) and is tested in
-#: ``tests/test_pins.py``; ``freeze`` and ``probe`` are implemented (W4-A) and are
-#: tested in ``tests/test_claims_probes.py``; ``run``, ``check``, ``doctor`` and
-#: ``gate`` are implemented (W5-A) and are tested in ``tests/test_check_doctor.py``;
-#: ``release``, ``retire`` and ``reopen`` are implemented (W6-A) and are tested in
-#: ``tests/test_release_retire.py``; ``catalog``, ``adopt`` and ``alias`` are
-#: implemented (W8) and are tested in ``tests/test_catalog_adopt.py``.
-#:
-#: No verb remains a stub: ``attach`` is wired (T13). Removed rows from
-#: ``STUBS`` and ``CARDS`` below are offset here so line 185 stays pinned.
-#: R10.2's evidence quotes the assertion inside
-#: ``test_unimplemented_verbs_fail_closed_with_their_card`` by line number.
-#: ``STUBS`` is empty because every verb in ``VERBS`` is implemented; the
-#: empty table and this offset stay so the pointer does not move when the
-#: next stub lands. The rows removed above are ``attach`` only.
-#:
-#:
-#:
-#:
+#: ``STUBS`` lists unimplemented verbs and the card that owns each; it is empty
+#: because every verb in ``VERBS`` has a body, tested in its own file: ``init``,
+#: ``new``, ``freeze``, ``claim``, ``verdict``, ``probe`` (test_init_new,
+#: test_claims_probes), ``pin`` (test_pins), ``run``, ``check``, ``doctor``,
+#: ``gate`` (test_check_doctor), ``release``, ``retire``, ``reopen``
+#: (test_release_retire), ``catalog``, ``adopt``, ``alias`` (test_catalog_adopt),
+#: ``data``, ``dataset`` (test_datasets), ``attach`` (test_attach), ``handover``
+#: (test_handover) and ``readme`` (test_readme_scaffold). No verb remains a stub:
+#: ``attach`` is wired (T13). The empty table and this offset stay so the pointer
+#: does not move when the next stub lands; the rows removed from ``STUBS`` and
+#: ``CARDS`` are offset here so R10.2's cited assertion in
+#: ``test_unimplemented_verbs_fail_closed_with_their_card`` stays on its line.
 STUBS: tuple[tuple[tuple[str, ...], str], ...] = ()
 
 #: The card each remaining stub must name (T2 card mapping).
@@ -84,10 +80,14 @@ GROUP_SUBS = {
         "doc",
     ),
     "probe": ("confirm", "refute"),
+    "claim": ("diff", "supersede"),
+    "verdict": ("accept",),
     "pin": ("add", "verify", "gaps"),
-    "run": ("record", "verify"),
-    "release": ("publish",),
+    "run": ("record", "verify", "hash"),
+    "release": ("publish", "supersede"),
     "data": ("status", "fetch", "adopt", "init"),
+    "dataset": ("add",),
+    "handover": ("touch",),
 }
 
 SYNC_EXPECTED = (
@@ -198,6 +198,8 @@ IMPLEMENTED = {
     "new",
     "pin",
     "freeze",
+    "claim",
+    "verdict",
     "probe",
     "run",
     "check",
@@ -211,6 +213,9 @@ IMPLEMENTED = {
     "alias",
     "attach",
     "data",
+    "dataset",
+    "handover",
+    "readme",
 }
 
 STUB_VERBS = tuple(verb for verb in VERBS if verb not in IMPLEMENTED)

@@ -42,6 +42,15 @@ ancestry reaches it is invalidated too. :func:`invalidated_pins` walks parents
 depth-first with a visited set, so a diamond is reported once, a grandparent is
 reached, and a loop terminates instead of recursing.
 
+A name is recorded once: :func:`add` refuses a second record with
+``PIN.EXISTS``. ``add(..., replace=True)`` re-records that pin against the
+current bytes — the entry keeps its position and comments, every field is
+re-derived, and ``verified``/``replicated`` reset because the fingerprint
+changed; the replace reports ``PIN.REPLACED`` and, when the fingerprint
+changed, one ``PIN.RUN_CITED`` per run citing the pin so those runs are
+re-checked. A pin a published Release snapshotted is refused (``PIN.RELEASED``):
+a Release is an immutable checkpoint (PRD §6.4 rule 7).
+
 A study that reads from more than one dataset declares them as ``[[dataset]]``
 tables (S16): an id, a repository identity, a role, a revision and a
 visibility. A pin names one with ``dataset = "<id>"``; a pin that names none is
@@ -50,14 +59,27 @@ module resolves a dataset to the machine-local root its bytes live at (S17 —
 explicit root, adopted checkout, materialised cache, sibling, absent) and never
 moves or fetches a byte while doing it.
 
+Gaps are named in the manifest's ``gaps`` list. :func:`add` and
+:func:`record_gaps` both take a gap file — a JSON list of gap records
+``{start_ns, end_ns, channel}`` (with the optional ``kind`` and ``open_ended`` a
+source day manifest carries) or of gap strings — and render each record to one
+line ``<start>/<end> <channel> [<kind>] [open-ended]``, both instants UTC
+ISO-8601 nanoseconds. ``complete`` is false whenever a gap is named and follows
+the list when :func:`record_gaps` rewrites it. :func:`source_declared_gaps` reads
+the pin's own members for JSON manifests that declare gaps or
+``complete = false``, which is what ``julian check`` warns about when the pin
+record says complete.
+
 Diagnostic codes this module emits: ``PIN.NAME``, ``PIN.PATH``, ``PIN.EXISTS``,
 ``PIN.PARENT``, ``PIN.CYCLE``, ``PIN.FORMAT``, ``PIN.MISSING``, ``PIN.MISMATCH``,
 ``PIN.LFS_POINTER``, ``PIN.UNVERIFIABLE``, ``PIN.REMOTE_UNVERIFIABLE``,
 ``PIN.REMOTE_AUTH``, ``PIN.REMOTE_NOT_FOUND``, ``PIN.UNKNOWN``, ``PIN.GAP``,
-``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
-``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
+``PIN.GAPS_FILE``, ``PIN.GAPS_RECORDED``, ``PIN.INCOMPLETE``, ``PIN.UNVERIFIED``,
+``PIN.RELEASED``, ``PIN.REPLACED``,
+``PIN.RUN_CITED``, ``PIN.INVALIDATED``, ``PIN.LOCAL_ABSENT``, ``DS.UNKNOWN``, ``DS.ROLE``,
 ``DS.IDENTITY``, ``DS.REMOTE_DERIVED``, ``DS.REVISION_UNRECORDED``,
-``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT`` and ``DS.ADOPT``. Manifest problems keep
+``DS.MULTIPLE_ROOTS``, ``DS.DATA_ROOT``, ``DS.DECLARE`` and ``DS.ADOPT``.
+Manifest problems keep
 ``MANIFEST.*`` and diagnostics from :mod:`julian.hashing` pass through.
 """
 
@@ -67,7 +89,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from julian import hashing, manifest
+from julian import hashing, manifest, runs
 from julian.model import Diagnostic
 
 __all__ = [
@@ -80,6 +102,7 @@ __all__ = [
     "add",
     "adopt",
     "adoptions",
+    "declare",
     "dataset_of",
     "dataset_members",
     "declaration_findings",
@@ -90,10 +113,13 @@ __all__ = [
     "forget",
     "hf_url",
     "local_absence",
+    "remote_for",
     "resolve",
     "resolve_pin",
+    "source_declared_gaps",
     "verify",
     "gaps",
+    "record_gaps",
     "invalidated",
     "invalidated_pins",
 ]
@@ -104,12 +130,27 @@ MANIFEST_NAME = "RESEARCH.toml"
 #: The array of tables that holds pins (PRD §8).
 DATA = "data"
 
+#: The array of tables that holds runs (PRD §8).
+RUN = "run"
+
+#: The array of tables that holds releases (PRD §8).
+RELEASE = "release"
+
+#: The state a Release is in once published; the pins it snapshotted are frozen.
+PUBLISHED = "published"
+
 #: The extra key that marks a pin invalidated. Append-only: a later write may
 #: add it, nothing in this module removes it.
 INVALIDATED_KEY = "invalidated"
 
 #: Seconds before a default remote read gives up; a timeout is a finding, not a hang.
 REMOTE_TIMEOUT = 30.0
+
+#: Retries after a transient remote read failure; 0 reads once and reports it.
+REMOTE_RETRIES = 2
+
+#: Seconds before the first retry of a transient remote read; each further retry doubles it.
+REMOTE_BACKOFF = 0.25
 
 #: What ``fidelity`` records when the caller states none: an honest placeholder,
 #: because the schema requires a non-empty fidelity and silence would be a lie.
@@ -135,6 +176,9 @@ DATASET_ROLES = ("captured", "derived", "reference")
 
 #: The visibility a declared dataset may take (S16).
 DATASET_VISIBILITIES = ("public", "private")
+
+#: The characters a dataset id is made of: S16's ``[a-z0-9_-]+``.
+DATASET_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
 #: The machine-local file that records adopted checkouts, under the data home.
 ADOPTED_FILE = "adopted.toml"
@@ -276,6 +320,83 @@ def declaration_findings(doc: Any) -> list[Diagnostic]:
                 )
             )
     return diagnostics
+
+
+def declare(
+    root: str | Path,
+    dataset_id: str,
+    *,
+    repo: str,
+    role: str,
+    revision: str = "",
+    visibility: str = "",
+) -> list[Diagnostic]:
+    """Record one ``[[dataset]]`` declaration in ``RESEARCH.toml`` (S16).
+
+    The entry is written through :func:`julian.manifest.array_of_tables` and
+    the atomic dump, and the candidate document is put through the shape and
+    declaration validators ``check`` runs before anything is written: a
+    declaration that would fail ``check`` is refused with the same code, and
+    the manifest keeps its bytes. An empty ``revision`` is written as given and
+    reported as ``DS.REVISION_UNRECORDED``.
+    """
+    base = Path(root).resolve()
+    ident = (dataset_id or "").strip()
+    if not ident:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=str(dataset_id),
+                hint="a dataset needs a non-empty id",
+            )
+        ]
+    if ident == SELF:
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=(
+                    f"{SELF!r} is the study repository's own implicit dataset and is"
+                    " never written to the file (S16)"
+                ),
+            )
+        ]
+    if any(character not in DATASET_ID_CHARS for character in ident):
+        return [
+            Diagnostic(
+                "DS.DECLARE",
+                "error",
+                subject=ident,
+                hint=f"a dataset id is [a-z0-9_-]+ (S16); {ident!r} is not one",
+            )
+        ]
+
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+
+    entries = manifest.array_of_tables(doc, DATASET)
+    position = len(entries)
+    entries.append(
+        {
+            "id": ident,
+            "repo": (repo or "").strip(),
+            "role": (role or "").strip(),
+            "revision": (revision or "").strip(),
+            "visibility": (visibility or "").strip(),
+        }
+    )
+    findings = [
+        diagnostic
+        for diagnostic in (*manifest.validate_shape(doc), *declaration_findings(doc))
+        if diagnostic.subject in (ident, f"{DATASET}[{position}]")
+    ]
+    if any(diagnostic.is_error for diagnostic in findings):
+        return findings
+    manifest.dump(doc, _manifest_path(base))
+    return findings
 
 
 # --- datasets: the machine-local root (S17) --------------------------------
@@ -443,11 +564,60 @@ def adopt(
                 ),
             )
         ]
+    resolved = target.resolve()
+    findings = _adoption_findings(document, ident, resolved)
+    if any(finding.is_error for finding in findings):
+        return findings
     repo = _text(entry.get("repo"))
     mapping = adoptions(home)
-    mapping[repo] = target.resolve()
+    mapping[repo] = resolved
     _write_adoptions(home, mapping)
-    return []
+    return findings
+
+
+def _adoption_findings(doc: Any, dataset_id: str, target: Path) -> list[Diagnostic]:
+    """``DS.ADOPT`` findings for the pins' recorded paths under ``target`` (S17).
+
+    A pin's path is relative to its dataset root, so a directory holding none of
+    the members the dataset's pins record cannot satisfy them: the adoption is
+    refused and the mapping keeps its previous value. A directory holding only
+    some of them is recorded with a warning naming what is missing, because the
+    members that are absent stay visible as ``PIN.MISSING`` afterwards.
+    """
+    members = dataset_members(doc, dataset_id)
+    if not members:
+        return []
+    missing = [member for member in members if not (target / member).exists()]
+    if not missing:
+        return []
+    if len(missing) == len(members):
+        return [
+            Diagnostic(
+                "DS.ADOPT",
+                "error",
+                subject=dataset_id,
+                hint=(
+                    f"{target} holds none of the {len(members)} member(s) the pins of"
+                    f" dataset {dataset_id!r} record (e.g. {members[0]!r}); a pin's"
+                    " path is relative to the dataset root, so adopt the directory"
+                    " those paths start from (a scaffolded dataset repository's root,"
+                    " not a directory inside it)"
+                ),
+            )
+        ]
+    return [
+        Diagnostic(
+            "DS.ADOPT",
+            "warn",
+            subject=dataset_id,
+            hint=(
+                f"{target} holds {len(members) - len(missing)} of the {len(members)}"
+                f" member(s) the pins of dataset {dataset_id!r} record; missing e.g."
+                f" {missing[0]!r}, which `check` and `data status` report as"
+                " PIN.MISSING"
+            ),
+        )
+    ]
 
 
 def forget(
@@ -912,6 +1082,226 @@ def _check_lineage(
     return problems
 
 
+# --- replace: the pins and runs that name this one -------------------------
+
+
+def _tables(doc: Any, kind: str) -> list[Any]:
+    """The mapping entries of ``doc[kind]``, in manifest order."""
+    entries = doc.get(kind, []) if hasattr(doc, "get") else []
+    if not isinstance(entries, (list, tuple)):
+        return []
+    return [entry for entry in entries if hasattr(entry, "get")]
+
+
+def _names(value: Any) -> list[str]:
+    """The non-empty names in a TOML string or array of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    return [_text(item) for item in value if _text(item)]
+
+
+def _run_pins(base: Path, doc: Any) -> dict[str, list[str]]:
+    """``{run id: pins consumed}``; a run manifest outranks the ``[[run]]`` index."""
+    records: dict[str, list[str]] = {}
+    for entry in _tables(doc, RUN):
+        run_id = _text(entry.get("id"))
+        if run_id:
+            records[run_id] = _names(entry.get("pins"))
+    documents, _ = runs.index(base)
+    for run_id, document in documents.items():
+        records[run_id] = _names(document.get("pins"))
+    return records
+
+
+def _run_ids(value: Any) -> list[str]:
+    """The run ids a Release's ``manifests`` names: table keys or a plain list."""
+    if hasattr(value, "keys"):
+        return [_text(key) for key in value if _text(key)]
+    return _names(value)
+
+
+def _published_release_citing(
+    doc: Any, run_pins: dict[str, list[str]], name: str
+) -> str:
+    """The id of a published Release whose snapshotted runs cite ``name``, or ``""``."""
+    for release in _tables(doc, RELEASE):
+        if _text(release.get("state")) != PUBLISHED:
+            continue
+        for run_id in _run_ids(release.get("manifests")):
+            if name in run_pins.get(run_id, []):
+                return _text(release.get("id"))
+    return ""
+
+
+def _byte_count(entry: Any) -> int | None:
+    try:
+        return int(entry.get("bytes"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _rewrite_entry(entry: Any, values: dict[str, Any]) -> None:
+    """Overwrite a recorded pin's fields in place, keeping its position and comments."""
+    for key in list(entry.keys()):
+        if key not in values:
+            del entry[key]
+    for key, value in values.items():
+        entry[key] = value
+
+
+def _replace_diagnostics(
+    name: str,
+    entry: dict[str, Any],
+    previous: tuple[str, int | None],
+    run_pins: dict[str, list[str]],
+) -> list[Diagnostic]:
+    """The warnings a replace reports: the new record, and the runs that cite it."""
+    digest = str(entry["sha256"])
+    changed = digest != previous[0] or entry["bytes"] != previous[1]
+    was = f"(was {previous[0] or 'none'})" if changed else "(unchanged)"
+    diagnostics = [
+        Diagnostic(
+            "PIN.REPLACED",
+            "warn",
+            subject=name,
+            hint=(
+                f"pin {name!r} re-recorded against the current bytes: sha256 {digest}"
+                f" {was}, {entry['bytes']} bytes; the record is unverified until"
+                f" `julian pin verify {name}` passes"
+            ),
+        )
+    ]
+    if not changed:
+        return diagnostics
+    citing = sorted(
+        run_id for run_id, pins_read in run_pins.items() if name in pins_read
+    )
+    for run_id in citing:
+        diagnostics.append(
+            Diagnostic(
+                "PIN.RUN_CITED",
+                "warn",
+                subject=run_id,
+                hint=(
+                    f"run {run_id} cites pin {name!r}, whose fingerprint changed from"
+                    f" {previous[0] or 'none'} to {digest}; re-check the run before it"
+                    " gates a promotion (PRD §6.4 rule 1)"
+                ),
+            )
+        )
+    return diagnostics
+
+
+# --- gap files --------------------------------------------------------------
+
+
+def _iso_ns(instant_ns: int) -> str:
+    """``instant_ns`` as a UTC ISO-8601 instant with nanosecond precision."""
+    import datetime
+
+    seconds, nanos = divmod(instant_ns, 1_000_000_000)
+    moment = datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc)
+    return f"{moment:%Y-%m-%dT%H:%M:%S}.{nanos:09d}Z"
+
+
+def _gap_problem(record: Any) -> str:
+    """Why ``record`` is not a usable gap record, or ``""`` when it is one."""
+    if isinstance(record, str):
+        return "" if record.strip() else "a gap string is empty"
+    if not isinstance(record, dict):
+        return "a gap record must be an object or a string"
+    for key in ("start_ns", "end_ns"):
+        value = record.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f"{key} must be an integer"
+        if value < 0:
+            return f"{key} must not be negative"
+    if record["end_ns"] < record["start_ns"]:
+        return "end_ns is before start_ns"
+    channel = record.get("channel")
+    if not isinstance(channel, str) or not channel.strip():
+        return "channel must be a non-empty string"
+    kind = record.get("kind")
+    if kind is not None and not isinstance(kind, str):
+        return "kind must be a string"
+    open_ended = record.get("open_ended")
+    if open_ended is not None and not isinstance(open_ended, bool):
+        return "open_ended must be a boolean"
+    return ""
+
+
+def _gap_line(record: dict[str, Any]) -> str:
+    """One gap record as the manifest names it: ``<start>/<end> <channel> [<kind>] [open-ended]``."""
+    parts = [f"{_iso_ns(record['start_ns'])}/{_iso_ns(record['end_ns'])}", record["channel"].strip()]
+    kind = str(record.get("kind") or "").strip()
+    if kind:
+        parts.append(kind)
+    if record.get("open_ended"):
+        parts.append("open-ended")
+    return " ".join(parts)
+
+
+def _gaps_from_file(path: str | Path) -> tuple[list[str], list[Diagnostic]]:
+    """Render the gap records in ``path``; a malformed file is ``PIN.GAPS_FILE``.
+
+    The file is a JSON list. Each entry is a gap record — an object with
+    integer ``start_ns`` and ``end_ns`` (``end_ns`` not before ``start_ns``), a
+    non-empty ``channel``, and the optional string ``kind`` and boolean
+    ``open_ended`` a source day manifest carries — or a gap string, taken
+    verbatim. Any other entry, an unreadable file or a non-list is one error
+    naming the file and the offending entry; nothing is rendered for it.
+    """
+    import json
+
+    target = Path(path)
+    shown = str(target)
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint=f"gaps file cannot be read: {exc}",
+            )
+        ]
+    except ValueError as exc:
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint=f"gaps file is not JSON: {exc}",
+            )
+        ]
+    if not isinstance(payload, list):
+        return [], [
+            Diagnostic(
+                "PIN.GAPS_FILE",
+                "error",
+                subject=shown,
+                hint="a gaps file must hold a JSON list of gap records",
+            )
+        ]
+    lines: list[str] = []
+    for position, record in enumerate(payload):
+        problem = _gap_problem(record)
+        if problem:
+            return [], [
+                Diagnostic(
+                    "PIN.GAPS_FILE",
+                    "error",
+                    subject=shown,
+                    hint=f"record {position}: {problem}",
+                )
+            ]
+        lines.append(record.strip() if isinstance(record, str) else _gap_line(record))
+    return lines, []
+
+
 # --- add -------------------------------------------------------------------
 
 
@@ -927,11 +1317,13 @@ def add(
     format_archive: str = "",
     format_working: str = "",
     gaps: Iterable[str] = (),
+    gaps_file: str | Path = "",
     complete: bool | None = None,
     replicated: bool = False,
     verified: bool = False,
     dataset: str = "",
     data_root: str | Path | None = None,
+    replace: bool = False,
 ) -> list[Diagnostic]:
     """Record one pin in ``RESEARCH.toml``; return diagnostics, never raise.
 
@@ -954,8 +1346,20 @@ def add(
     ``parents`` must name pins already in this manifest; a missing parent is
     ``PIN.PARENT`` and a cycle is ``PIN.CYCLE``. ``producer`` names the run that
     produced a derived pin and stays empty for a captured one. ``complete``
-    defaults to "no declared gaps". ``fidelity`` defaults to
-    :data:`FIDELITY_UNRECORDED` because the schema requires the field.
+    defaults to "no declared gaps"; ``complete=False`` records a pin known to be
+    partial without naming why. ``gaps`` are named gaps as the manifest spells
+    them; ``gaps_file`` is a gap file whose rendered records join them (see
+    :func:`_gaps_from_file`), and a malformed one is ``PIN.GAPS_FILE``. ``fidelity``
+    defaults to :data:`FIDELITY_UNRECORDED` because the schema requires the field.
+
+    ``replace=True`` re-records an existing pin in place: the entry keeps its
+    position and comments, its fields are the ones this call derives,
+    ``verified`` and ``replicated`` reset because the fingerprint is re-derived,
+    and an ``invalidated`` marker is kept because invalidation is append-only.
+    A pin a published Release snapshotted is refused (``PIN.RELEASED``), and a
+    replace naming no recorded pin is ``PIN.UNKNOWN``. On success the returned
+    diagnostics are warnings: ``PIN.REPLACED``, and one ``PIN.RUN_CITED`` per
+    run citing the pin when its fingerprint changed.
 
     Nothing is written when any diagnostic is returned: the checks all run before
     the append, and :func:`julian.manifest.dump` is atomic, so a refusal leaves
@@ -1087,18 +1491,55 @@ def add(
         formats[label] = digest
 
     declared_gaps = [str(gap) for gap in gaps]
+    if gaps_file:
+        file_gaps, problems = _gaps_from_file(gaps_file)
+        if problems:
+            return problems
+        declared_gaps.extend(file_gaps)
     parent_names = [str(parent) for parent in parents]
 
     index = _index(doc)
-    if clean_name in index:
+    existing = index.get(clean_name)
+    if existing is not None and not replace:
         return [
             Diagnostic(
                 "PIN.EXISTS",
                 "error",
                 subject=clean_name,
-                hint=f"a pin named {clean_name!r} is already recorded",
+                hint=(
+                    f"a pin named {clean_name!r} is already recorded; pass --replace"
+                    " to re-record it against the current bytes"
+                ),
             )
         ]
+    if existing is None and replace:
+        return [
+            Diagnostic(
+                "PIN.UNKNOWN",
+                "error",
+                subject=clean_name,
+                hint=(
+                    f"no pin named {clean_name!r} is recorded, so there is nothing to"
+                    " replace; drop --replace to record it as a new pin"
+                ),
+            )
+        ]
+    run_pins = _run_pins(base, doc) if existing is not None else {}
+    if existing is not None:
+        released = _published_release_citing(doc, run_pins, clean_name)
+        if released:
+            return [
+                Diagnostic(
+                    "PIN.RELEASED",
+                    "error",
+                    subject=clean_name,
+                    hint=(
+                        f"pin {clean_name!r} is snapshotted by published release"
+                        f" {released!r}; a Release is an immutable checkpoint, so the"
+                        " pin record it froze cannot be replaced"
+                    ),
+                )
+            ]
     lineage = _check_lineage(index, clean_name, parent_names)
     if lineage:
         return lineage
@@ -1131,10 +1572,19 @@ def add(
         entry["paths"] = members
     else:
         entry["path"] = members[0]
+    if existing is not None and _flagged(existing):
+        entry[INVALIDATED_KEY] = True
 
-    manifest.array_of_tables(doc, DATA).append(entry)
+    previous: tuple[str, int | None] | None = None
+    if existing is not None:
+        previous = (_text(existing.get("sha256")), _byte_count(existing))
+        _rewrite_entry(existing, entry)
+    else:
+        manifest.array_of_tables(doc, DATA).append(entry)
     manifest.dump(doc, _manifest_path(base))
-    return []
+    if previous is None:
+        return []
+    return _replace_diagnostics(clean_name, entry, previous, run_pins)
 
 
 # --- verify ----------------------------------------------------------------
@@ -1303,12 +1753,15 @@ class RemoteReadError(Exception):
     socket exception, so a 401, a 403 and a 404 stay three distinct findings
     (S18). ``hint`` never carries a credential: the token travels as a header,
     and a URL quoted in a message is redacted of userinfo and query string.
+    ``transient`` marks a failure a later attempt may clear: a transport error,
+    or an HTTP 408, 429 or 5xx (S18).
     """
 
-    def __init__(self, code: str, hint: str) -> None:
+    def __init__(self, code: str, hint: str, *, transient: bool = False) -> None:
         super().__init__(hint)
         self.code = code
         self.hint = hint
+        self.transient = transient
 
 
 def _host_of(url: str) -> str:
@@ -1445,7 +1898,9 @@ def _http_failure(code: int, url: str, *, token: str) -> RemoteReadError:
             " (HTTP 404)",
         )
     return RemoteReadError(
-        "PIN.REMOTE_UNVERIFIABLE", f"{shown}: the remote answered HTTP {code}"
+        "PIN.REMOTE_UNVERIFIABLE",
+        f"{shown}: the remote answered HTTP {code}",
+        transient=code in (408, 429) or code >= 500,
     )
 
 
@@ -1503,6 +1958,7 @@ def _http_open(url: str, token: str, timeout: float):
         raise RemoteReadError(
             "PIN.REMOTE_UNVERIFIABLE",
             f"{_redact_url(url)}: could not be read: {detail}",
+            transient=True,
         ) from None
 
 
@@ -1561,7 +2017,7 @@ def _pin_directory(entry: Any) -> str:
     return "/".join(common)
 
 
-def _remote_for(entry: Any, doc: Any) -> tuple[str, str]:
+def remote_for(entry: Any, doc: Any) -> tuple[str, str]:
     """``(remote, recorded revision)`` a pin's bytes can be read at (S16/S18).
 
     A recorded ``remote`` is used as it stands (a pin written before the dataset
@@ -1753,7 +2209,7 @@ def _remote_digest(result: Any) -> str:
 
 
 def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> bytes | str:
-    """GET ``url`` once and hash it while streaming; no retry, no write.
+    """GET ``url`` once and hash it while streaming; no write.
 
     Imported inside the call so importing this module costs nothing and pulls in
     no network stack. The body is hashed as it streams (a large file never lands
@@ -1768,6 +2224,34 @@ def _urllib_fetcher(url: str, timeout: float = REMOTE_TIMEOUT) -> bytes | str:
         return _digest_response(response)
 
 
+def _is_transient_failure(exc: BaseException) -> bool:
+    """Whether a failed remote read may succeed on a later attempt (S18).
+
+    A transport error (timeout, refused or reset connection, no route to host)
+    and a 5xx/408/429 status are transient; an auth refusal, an absent path, a
+    malformed listing or an unusable seam result are definitive.
+    """
+    if isinstance(exc, RemoteReadError):
+        return exc.transient
+    if isinstance(exc, OSError):
+        return True
+    import http.client
+
+    return isinstance(exc, http.client.HTTPException)
+
+
+def _sleep_seconds(seconds: float) -> None:
+    """Wait between remote read attempts; tests patch this to stay instant."""
+    import time
+
+    time.sleep(seconds)
+
+
+def _attempts_note(attempt: int) -> str:
+    """The hint suffix that says a failed read was retried (empty on one attempt)."""
+    return "" if attempt <= 1 else f" (after {attempt} attempts)"
+
+
 def _verify_remote(
     study: Path,
     local_root: Path,
@@ -1778,14 +2262,23 @@ def _verify_remote(
     recorded: str,
     fetcher: Any | None,
     lister: Any | None,
+    retries: int = REMOTE_RETRIES,
+    sleep: Any | None = None,
 ) -> list[Diagnostic]:
-    """Read the remote once and compare it to the manifest (S18).
+    """Read the remote and compare it to the manifest (S18).
 
     A single-file pin is one read through ``fetcher``; a collection is one
-    listing through ``lister``. ``remote`` and ``revision`` are what
-    :func:`_remote_for` derived: the remote is read at the recorded revision,
-    and a remote with no readable revision is ``PIN.REMOTE_UNVERIFIABLE`` —
-    never a read of whatever the default branch happens to hold.
+    listing through ``lister``. ``remote`` is :func:`remote_for`'s, and
+    ``revision`` is the caller's override or what :func:`remote_for` derived,
+    falling back to the study HEAD for a pin on ``self``: the remote is read at
+    the recorded revision, and a remote with no readable revision is
+    ``PIN.REMOTE_UNVERIFIABLE`` — never a read of whatever the default branch
+    happens to hold.
+
+    A transient failure (:func:`_is_transient_failure`) is retried up to
+    ``retries`` times with doubling backoff from :data:`REMOTE_BACKOFF`; a
+    definitive failure is reported on the first attempt and never retried. When
+    retries are exhausted the hint names the number of attempts.
     """
     if not recorded:
         return [
@@ -1799,64 +2292,78 @@ def _verify_remote(
     collection = bool(entry.get("collection"))
     members = _members(local_root, entry)
     identity = _hf_identity(remote)
-    listing: Any = []
-    try:
+    if identity is None:
+        if collection:
+            return [
+                Diagnostic(
+                    "PIN.REMOTE_UNVERIFIABLE",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name}: a collection cannot be proved from one URL,"
+                        f" and remote {_redact_url(remote)} is not an hf:"
+                        " dataset identity whose members could be listed"
+                    ),
+                )
+            ]
+        if not members:
+            return [_missing_remote_members(name)]
+    else:
+        if not revision:
+            revision = _head_revision(study)
+        if not revision:
+            return [
+                Diagnostic(
+                    "PIN.REMOTE_UNVERIFIABLE",
+                    "error",
+                    subject=name,
+                    hint=(
+                        f"pin {name}: remote {_redact_url(remote)} records no"
+                        " revision to read; pass --revision <sha> to `julian pin"
+                        " verify`, or declare the dataset with a [[dataset]]"
+                        " revision, or run this inside a study checkout that has a"
+                        " commit (S16)"
+                    ),
+                )
+            ]
+        if not collection and not members:
+            return [_missing_remote_members(name)]
+
+    def read_once() -> tuple[str, bool, Any]:
         if identity is None:
-            if collection:
-                return [
-                    Diagnostic(
-                        "PIN.REMOTE_UNVERIFIABLE",
-                        "error",
-                        subject=name,
-                        hint=(
-                            f"pin {name}: a collection cannot be proved from one URL,"
-                            f" and remote {_redact_url(remote)} is not an hf:"
-                            " dataset identity whose members could be listed"
-                        ),
-                    )
-                ]
-            if not members:
-                return [_missing_remote_members(name)]
             digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, remote)
-        else:
-            if not revision:
-                revision = _head_revision(study)
-            if not revision:
-                return [
-                    Diagnostic(
-                        "PIN.REMOTE_UNVERIFIABLE",
-                        "error",
-                        subject=name,
-                        hint=(
-                            f"pin {name}: remote {remote} records no revision to read;"
-                            " declare the dataset with a [[dataset]] revision, or run"
-                            " this inside a study checkout that has a commit (S16)"
-                        ),
-                    )
-                ]
-            if collection:
-                listing = (lister or _urllib_lister)(remote, revision)
-                digest, pointer = _listing_digest(listing), False
+            return digest, pointer, []
+        if collection:
+            listing = (lister or _urllib_lister)(remote, revision)
+            return _listing_digest(listing), False, listing
+        url = hf_url(remote, revision, members[0])
+        digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, url)
+        return digest, pointer, []
+
+    attempts = max(0, int(retries)) + 1
+    wait = sleep or _sleep_seconds
+    for attempt in range(1, attempts + 1):
+        try:
+            digest, pointer, listing = read_once()
+        except Exception as exc:  # a failed read is a finding, never a traceback
+            if _is_transient_failure(exc) and attempt < attempts:
+                wait(REMOTE_BACKOFF * 2 ** (attempt - 1))
+                continue
+            if isinstance(exc, RemoteReadError):
+                code, detail = exc.code, exc.hint
             else:
-                if not members:
-                    return [_missing_remote_members(name)]
-                url = hf_url(remote, revision, members[0])
-                digest, pointer = _fetch_digest(fetcher or _urllib_fetcher, url)
-    except RemoteReadError as exc:
-        return [
-            Diagnostic(exc.code, "error", subject=name, hint=f"pin {name}: {exc.hint}")
-        ]
-    except Exception as exc:  # a failed read is a finding, never a traceback
-        return [
-            Diagnostic(
-                "PIN.REMOTE_UNVERIFIABLE",
-                "error",
-                subject=name,
-                hint=(
-                    f"pin {name}: remote {_redact_url(remote)} could not be read: {exc}"
-                ),
-            )
-        ]
+                code = "PIN.REMOTE_UNVERIFIABLE"
+                detail = f"remote {_redact_url(remote)} could not be read: {exc}"
+            return [
+                Diagnostic(
+                    code,
+                    "error",
+                    subject=name,
+                    hint=f"pin {name}: {detail}{_attempts_note(attempt)}",
+                )
+            ]
+        else:
+            break
     if pointer:
         return [_lfs_pointer(name, members[0] if members else remote)]
     if digest != recorded:
@@ -1901,6 +2408,9 @@ def verify(
     lister: Any | None = None,
     remote: bool | None = None,
     dataset_root: str | Path | None = None,
+    revision: str = "",
+    retries: int = REMOTE_RETRIES,
+    sleep: Any | None = None,
 ) -> list[Diagnostic]:
     """Re-derive a pin's digests and compare them to the manifest.
 
@@ -1934,13 +2444,23 @@ def verify(
     ``PIN.REMOTE_UNVERIFIABLE`` for anything else, and ``PIN.LFS_POINTER`` for a
     served pointer instead of a false mismatch.
 
+    A transient failure — a transport error or an HTTP 408, 429 or 5xx — is
+    retried up to ``retries`` times (:data:`REMOTE_RETRIES` by default) with
+    doubling backoff from :data:`REMOTE_BACKOFF`; ``sleep`` replaces the wait
+    (a callable taking seconds), so tests need not sleep. A definitive failure
+    is reported on the first attempt, and a read that still fails after the
+    retries names the number of attempts in its hint.
+
     ``remote`` is tri-state: ``None`` (the default) verifies the remote only when
     a seam was injected, ``True`` always checks a recorded or derived remote
-    (falling back to the defaults) and ``False`` verifies local bytes only. **A
-    match writes** ``replicated = true`` and ``verified = true`` through the
-    atomic manifest dump; a mismatch, a failed read, or absent local bytes write
-    nothing, and a second match does not rewrite the file. This module still has
-    no code path that writes to a remote.
+    (falling back to the defaults) and ``False`` verifies local bytes only.
+    ``revision`` names the revision an ``hf:`` remote is read at for this call
+    and is never recorded (S16: the dataset's revision is the pin's revision);
+    empty reads at the pin's dataset revision, else the study HEAD for a pin on
+    ``self``. **A match writes** ``replicated = true`` and ``verified = true``
+    through the atomic manifest dump; a mismatch, a failed read, or absent local
+    bytes write nothing, and a second match does not rewrite the file. This
+    module still has no code path that writes to a remote.
     """
     base = Path(root).resolve()
     doc, problems = _load(base)
@@ -1955,7 +2475,8 @@ def verify(
     injected = fetcher is not None or lister is not None
     check_remote = injected if remote is None else bool(remote)
     if check_remote:
-        remote_id, revision = _remote_for(entry, doc)
+        remote_id, declared_revision = remote_for(entry, doc)
+        read_revision = (revision or "").strip() or declared_revision
         if remote_id:
             diagnostics.extend(
                 _verify_remote(
@@ -1964,10 +2485,12 @@ def verify(
                     name,
                     entry,
                     remote_id,
-                    revision,
+                    read_revision,
                     str(entry.get("sha256") or ""),
                     fetcher,
                     lister,
+                    retries,
+                    sleep,
                 )
             )
             if not any(diagnostic.is_error for diagnostic in diagnostics):
@@ -1978,6 +2501,90 @@ def verify(
 
 
 # --- gaps ------------------------------------------------------------------
+
+
+def source_declared_gaps(dataset_root: str | Path, entry: Any) -> list[tuple[str, int]]:
+    """Members whose own JSON manifest declares gaps or ``complete = false``.
+
+    Returns ``(member, gap count)`` for each member that is a ``.json`` file
+    holding an object with a non-empty ``gaps`` list or ``complete = false`` —
+    the day-manifest shape a capture ships beside its bytes. A member whose JSON
+    declares neither, or that does not parse as an object, is not a source
+    manifest and is skipped.
+    """
+    import json
+
+    base = Path(dataset_root)
+    declared: list[tuple[str, int]] = []
+    for member in _members(base, entry):
+        if not member.endswith(".json"):
+            continue
+        try:
+            document = json.loads((base / member).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        gaps_list = document.get("gaps")
+        count = len(gaps_list) if isinstance(gaps_list, list) else 0
+        if count or document.get("complete") is False:
+            declared.append((member, count))
+    return declared
+
+
+def record_gaps(root: str | Path, name: str, gaps_file: str | Path) -> list[Diagnostic]:
+    """Record the gaps a gap file names on a pin already recorded; never raises.
+
+    The fingerprint, ``verified`` and ``replicated`` are left alone: the bytes
+    did not change, only what the record says about them. ``gaps`` becomes the
+    rendered file (see :func:`_gaps_from_file`) and ``complete`` follows it —
+    false with any gap named, true when the file names none.
+
+    An unrecorded name is ``PIN.UNKNOWN``, a malformed file is ``PIN.GAPS_FILE``,
+    and a pin a published Release snapshotted is ``PIN.RELEASED`` (a Release is
+    an immutable checkpoint, PRD §6.4 rule 7). Nothing is written when any
+    diagnostic is an error; on success the returned warning is
+    ``PIN.GAPS_RECORDED``.
+    """
+    base = Path(root).resolve()
+    doc, problems = _load(base)
+    if doc is None:
+        return problems
+    entry = _known(doc, name)
+    if entry is None:
+        return [_unknown(name)]
+    released = _published_release_citing(doc, _run_pins(base, doc), name)
+    if released:
+        return [
+            Diagnostic(
+                "PIN.RELEASED",
+                "error",
+                subject=name,
+                hint=(
+                    f"pin {name!r} is snapshotted by published release {released!r}; a"
+                    " Release is an immutable checkpoint, so the pin record it froze"
+                    " cannot be changed"
+                ),
+            )
+        ]
+    declared, problems = _gaps_from_file(gaps_file)
+    if problems:
+        return problems
+    entry["complete"] = not declared
+    entry["gaps"] = declared
+    manifest.dump(doc, _manifest_path(base))
+    count = len(declared)
+    return [
+        Diagnostic(
+            "PIN.GAPS_RECORDED",
+            "warn",
+            subject=name,
+            hint=(
+                f"pin {name!r} records {count} gap{'' if count == 1 else 's'};"
+                f" complete = {str(not declared).lower()}"
+            ),
+        )
+    ]
 
 
 def gaps(root: str | Path, name: str) -> list[Diagnostic]:

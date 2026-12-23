@@ -58,6 +58,28 @@ criteria:
     state: passed
     evidence: '"missing = pins._http_failure(401, url, token="")" -- tests/test_pins.py:1136'
     evidence_level: unit
+  - id: R13.7
+    text: >-
+      Given a pin with a recorded hf remote, when `julian pin verify <name> --remote --revision <sha>`
+      runs, then the remote is read at that revision for the call and nothing is recorded on the pin
+      (the override wins over a declared dataset revision); `--revision` without `--remote` is a usage
+      error (exit 2), and the PIN.REMOTE_UNVERIFIABLE hint names `--revision` and the dataset route
+      (julian dataset add ... --revision, data adopt, pin add --replace --dataset).
+    state: passed
+    evidence: '"assert seen == ["9abcdef"]" -- tests/test_pins.py:1561'
+    evidence_level: integration
+  - id: R13.8
+    text: >-
+      Given a transient remote read failure (transport error or HTTP 408/429/5xx), when `julian pin
+      verify --remote` runs, then the read is retried up to --retries N (default 2, so 3 attempts)
+      with doubling backoff from REMOTE_BACKOFF and a later match writes the flags; a definitive
+      failure (PIN.REMOTE_AUTH, PIN.REMOTE_NOT_FOUND, PIN.MISMATCH, PIN.LFS_POINTER, no readable
+      revision) is reported on the first attempt and never retried; exhausted retries report
+      PIN.REMOTE_UNVERIFIABLE naming the attempt count, and --retries without --remote is a usage
+      error (exit 2).
+    state: passed
+    evidence: '"assert len(calls) == 3" -- tests/test_pins.py:1743'
+    evidence_level: integration
 body: |
   The remote read stays an injected seam so the suite is offline: one fetcher for a single
   file and one lister for a collection. The collection digest is a pure function of the
